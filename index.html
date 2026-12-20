@@ -1217,7 +1217,7 @@ async function loadStats() {
     points: Number(r.points),
     team: r.squad_name || 'Unassigned',
     matchType: r.match_type || 'Official',
-    division: r.division || getTeamDivision(r.squad_name)
+    division: r.division || getTeamDivision(r.squad_name),
     season: r.season || getCurrentSeason(r.race_date ? new Date(`${r.race_date}T12:00:00`) : new Date())
   }));
   
