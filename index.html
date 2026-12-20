@@ -143,24 +143,39 @@
         </div>
         <button onclick="coachSignOut()" class="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 rounded-lg text-xs font-bold text-slate-200">Sign Out</button>
       </div>
-      <!-- Top Controls & Filters -->
+  <!-- Top Controls & Filters -->
       <div class="bg-slate-800 p-4 rounded-2xl border border-slate-700 space-y-3">
-        <div class="flex flex-wrap gap-2 justify-between items-center">
+        <!-- Step 1: Create Team & Configure League Tiers -->
+        <div class="flex flex-wrap gap-2 justify-between items-center pb-3 border-b border-slate-700/80">
           <div class="flex flex-wrap gap-2 items-center">
-            <input type="text" id="new-player-name" placeholder="New racer name..." class="px-3 py-2 rounded-lg bg-slate-900 border border-slate-600 text-sm text-white">
-            <input list="team-list" id="new-player-team," placeholder="Team..." class="px-3 py-2 rounded-lg bg-slate-900 border border-slate-600 text-sm text-white w-44">
-            <select id="new-player-role" class="px-3 py-2 rounded-lg bg-slate-900 border border-slate-600 text-sm text-white">
-              <option value="Starter">Starter</option>
-              <option value="Bench">Bench</option>
+            <input type="text" id="new-team-name" placeholder="New team name (e.g., Varsity A)..." class="px-3 py-2 rounded-lg bg-slate-900 border border-slate-600 text-sm text-white w-56">
+            <select id="new-team-division" class="px-3 py-2 rounded-lg bg-slate-900 border border-slate-600 text-sm text-white">
+              <option value="Competitive">Competitive</option>
+              <option value="Recreational">Recreational</option>
             </select>
-            <button onclick="addPlayer()" id="btn-add-player" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 rounded-lg text-sm font-bold text-white">+ Add Racer</button>
+            <button type="button" onclick="addTeam()" id="btn-add-team" class="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-sm font-bold text-white">+ Add Team</button>
           </div>
-          <button onclick="loadStats()" class="px-4 py-2 bg-slate-700 hover:bg-slate-600 rounded-lg text-sm font-medium text-white">Refresh Data</button>
+          <button type="button" onclick="loadStats()" class="px-4 py-2 bg-slate-700 hover:bg-slate-600 rounded-lg text-sm font-medium text-white">Refresh Data</button>
         </div>
 
+  <!-- Step 2: Add Racer & Assign to Team -->
+        <div class="flex flex-wrap gap-2 items-center">
+          <input type="text" id="new-player-name" placeholder="New racer name (e.g., Sally R.)..." class="px-3 py-2 rounded-lg bg-slate-900 border border-slate-600 text-sm text-white">
+          <select id="new-player-team" class="px-3 py-2 rounded-lg bg-slate-900 border border-slate-600 text-sm text-white w-48">
+            <option value="Unassigned">Unassigned</option>
+          </select>
+          <select id="new-player-role" class="px-3 py-2 rounded-lg bg-slate-900 border border-slate-600 text-sm text-white">
+            <option value="Starter">Starter</option>
+            <option value="Bench">Bench</option>
+          </select>
+          <button type="button" onclick="addPlayer()" id="btn-add-player" class="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 rounded-lg text-sm font-bold text-white">+ Add Racer</button>
+          <datalist id="team-list"></datalist>
+        </div>
+
+  <!-- Dashboard Filters -->
         <div class="pt-3 border-t border-slate-700 flex flex-wrap gap-3 justify-between items-center">
           <div class="flex flex-wrap gap-2 items-center">
-            <select id="filter-team," onchange="renderTables()" class="px-3 py-2 rounded-lg bg-slate-900 border border-slate-600 text-sm text-white font-medium">
+            <select id="filter-team" onchange="renderTables()" class="px-3 py-2 rounded-lg bg-slate-900 border border-slate-600 text-sm text-white font-medium">
               <option value="ALL">All Teams (Whole Program)</option>
             </select>
             <select id="filter-division" onchange="renderTables()" class="px-3 py-2 rounded-lg bg-slate-900 border border-slate-600 text-sm text-white font-medium">
@@ -173,13 +188,12 @@
               <option value="Practice">Practice Only</option>
               <option value="ALL">All Races Combined</option>
             </select>
-              <select id="filter-season" onchange="renderTables()" class="px-3 py-2 rounded-lg bg-slate-900 border border-slate-600 text-sm text-white font-medium"></select>
+            <select id="filter-season" onchange="renderTables()" class="px-3 py-2 rounded-lg bg-slate-900 border border-slate-600 text-sm text-white font-medium"></select>
           </div>
-          <button id="btn-Team-card" onclick="openTeamCard()" class="hidden px-4 py-2 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-sm font-bold text-white shadow">Match Playbook</button>
+          <button id="btn-team-card" onclick="openTeamCard()" class="hidden px-4 py-2 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-sm font-bold text-white shadow">Match Playbook</button>
         </div>
       </div>
-
-      <!-- Starter vs Bench Panel -->
+      
       <!-- Starter vs Bench Panel -->
       <div id="starter-bench-panel" class="hidden grid grid-cols-1 md:grid-cols-2 gap-4">
         <div class="bg-slate-800 p-4 rounded-2xl border border-indigo-500/40">
@@ -316,6 +330,25 @@
             </thead>
             <tbody id="roster-table-body" class="divide-y divide-slate-700"></tbody>
           </table>
+                  <!-- Archived Racers Drawer -->
+        <details class="mt-4 bg-slate-900/80 border border-slate-700 rounded-xl p-3 text-xs">
+          <summary class="cursor-pointer font-bold text-slate-300 hover:text-white select-none flex items-center justify-between">
+            <span>Archived Racers (<span id="archived-count">0</span>)</span>
+            <span class="text-[11px] text-slate-400 font-normal">Click to restore or permanently delete</span>
+          </summary>
+          <div class="mt-3 pt-3 border-t border-slate-800 overflow-x-auto">
+            <table class="w-full text-left text-xs">
+              <thead class="text-slate-400 border-b border-slate-800">
+                <tr>
+                  <th class="p-2">Racer</th>
+                  <th class="p-2">Last Team</th>
+                  <th class="p-2 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="archived-table-body" class="divide-y divide-slate-800"></tbody>
+            </table>
+          </div>
+        </details>
         </div>
       </div>
 
@@ -861,6 +894,10 @@ function getTeamFilterEl() {
 
 function updateTeamDropdowns(teamSet) {
   const dl = document.getElementById('team-list') || document.getElementById('squad-list');
+  const newRacerTeamSel = document.getElementById('new-player-team');
+if (newRacerTeamSel && newRacerTeamSel.tagName === 'SELECT') {
+  newRacerTeamSel.innerHTML = '<option value="Unassigned">Unassigned</option>';
+}
   const filter = getTeamFilterEl();
   const currentFilter = filter ? filter.value : 'ALL';
 
@@ -872,6 +909,13 @@ function updateTeamDropdowns(teamSet) {
       const opt1 = document.createElement('option');
       opt1.value = t;
       dl.appendChild(opt1);
+    if (newRacerTeamSel && newRacerTeamSel.tagName === 'SELECT' && t !== 'Unassigned') {
+      const opt3 = document.createElement('option');
+      opt3.value = t;
+      opt3.textContent = t;
+      newRacerTeamSel.appendChild(opt3);
+}
+
     }
     if (filter) {
       const opt2 = document.createElement('option');
@@ -1188,9 +1232,10 @@ async function loadStats() {
 
   const [squadsRes, athletesRes, racesRes] = await Promise.all([
     supabase.from('mk_squads').select('*').eq('program_id', activeProgram.id).order('squad_name', { ascending: true }),
-    supabase.from('mk_athletes').select('*').eq('program_id', activeProgram.id).eq('status', 'active').order('display_name', { ascending: true }),
+    supabase.from('mk_athletes').select('*').eq('program_id', activeProgram.id).order('display_name', { ascending: true }),
     supabase.from('mk_races').select('*').eq('program_id', activeProgram.id).order('race_date', { ascending: true }).order('created_at', { ascending: true })
   ]);
+
 
   if (racesRes.error) {
     console.error('Error loading races:', racesRes.error);
@@ -2038,6 +2083,72 @@ async function importCSVFile() {
     btn.textContent = 'Upload & Import';
   }
 }
+  async function addTeam() {
+  if (!activeProgram) return;
+  const nameInp = document.getElementById('new-team-name');
+  const divSel = document.getElementById('new-team-division');
+  const btn = document.getElementById('btn-add-team');
+  const teamName = nameInp.value.trim();
+  const division = divSel.value || 'Competitive';
+
+  if (!teamName) return alert('Enter a team name first.');
+
+  btn.disabled = true;
+  btn.textContent = 'Adding...';
+
+  const { error } = await supabase.from('mk_squads').upsert(
+    { program_id: activeProgram.id, squad_name: teamName, division },
+    { onConflict: 'program_id,squad_name' }
+  );
+
+  if (error) {
+    alert('Error creating team: ' + error.message);
+  } else {
+    nameInp.value = '';
+    await loadStats();
+    const newRacerTeamSel = document.getElementById('new-player-team');
+    if (newRacerTeamSel && newRacerTeamSel.tagName === 'SELECT') newRacerTeamSel.value = teamName;
+  }
+
+  btn.disabled = false;
+  btn.textContent = '+ Add Team';
+}
+
+function renderArchivedManager() {
+  const tbody = document.getElementById('archived-table-body');
+  const countEl = document.getElementById('archived-count');
+  const archived = appConfig.archivedPlayers || [];
+  if (countEl) countEl.textContent = archived.length;
+  if (!tbody) return;
+
+  if (archived.length === 0) {
+    tbody.innerHTML = '<tr><td colspan="3" class="p-3 text-center text-slate-500">No archived racers.</td></tr>';
+    return;
+  }
+
+  tbody.innerHTML = archived.map(p => `
+    <tr class="hover:bg-slate-800/50">
+      <td class="p-2 font-medium text-slate-300">${p.name}</td>
+      <td class="p-2 text-slate-400">${p.team}</td>
+      <td class="p-2 text-right space-x-1.5 whitespace-nowrap">
+        <button type="button" onclick="restorePlayer('${p.id}')" class="px-2.5 py-1 bg-emerald-600/80 hover:bg-emerald-500 rounded text-[11px] font-bold text-white">Restore</button>
+        <button type="button" onclick="deletePlayerPermanently('${p.id}', '${p.name.replace(/'/g, "\\'")}')" class="px-2.5 py-1 bg-rose-600/80 hover:bg-rose-500 rounded text-[11px] font-bold text-white">Delete</button>
+      </td>
+    </tr>`).join('');
+}
+
+async function restorePlayer(athleteId) {
+  await supabase.from('mk_athletes').update({ status: 'active' }).eq('id', athleteId);
+  await loadStats();
+}
+
+async function deletePlayerPermanently(athleteId, name) {
+  if (!confirm(`Permanently delete ${name} from your roster?`)) return;
+  const { error } = await supabase.from('mk_athletes').delete().eq('id', athleteId);
+  if (error) return alert('Error deleting racer: ' + error.message);
+  await loadStats();
+}
+
   
 // --- EXPOSE FUNCTIONS TO GLOBAL WINDOW FOR INLINE HTML HANDLERS ---
 Object.assign(window, {
@@ -2071,7 +2182,10 @@ Object.assign(window, {
   saveRawRow,
   deleteRawRow,
   downloadSampleCSV,
-  importCSVFile
+  importCSVFile,
+  addTeam,
+  restorePlayer,
+  deletePlayerPermanently
 });
 
 
