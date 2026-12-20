@@ -389,8 +389,13 @@
 </div>
 
 <script>
-const urlParams = new URLSearchParams(window.location.search);
-const API_URL = urlParams.get('api') || 'https://script.google.com/macros/s/AKfycbz9NUryON_mDLgdpTOJ4UWk947i8Tsk_vJ_wx5WBRvqqxinb6BURAdv9riiZOPu33km/exec';
+<script type="module">
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+    const SUPABASE_URL = 'https://objyycgzebbxulcbetoj.supabase.co';
+    const SUPABASE_ANON_KEY = 'sb_publishable_ucAqyirEzrHjBvkrmJxVNw_vMlOz-C2';
+    const GOOGLE_CLIENT_ID = '607561048769-8p60fbe25dof0ld679kj3rs30hch0dv2.apps.googleusercontent.com';
+
+const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 const TRACK_STYLES = {
   "Neo Bowser City": "Technical Drift", "Ribbon Road": "Technical Drift", "Dragon Driftway": "Technical Drift",
@@ -432,11 +437,14 @@ const TRACK_STYLES = {
 };
 
 const COURSES = Object.keys(TRACK_STYLES).sort();
-let appConfig = { players: [], teamCode: '', coachPin: '', teamDivisions: {} };
-let allLogs = [];
+
+// --- STATE ---
+let activeProgram = null;     // { id, program_name, join_code, school_id, role }
+let activeJoinCode = '';      // Validated join code for Student Logger
+let appConfig = { players: [], teams: [], teamDivisions: {} };
+let allLogs = [];             // Normalized race objects from mk_races
 let selectedPlace = null;
 let currentMatchType = 'Official';
-let verifiedCoachPin = '';
 let sessionReceipts = [];
 let currentCardTitle = 'stat-card';
 let gameLineups = { g1: [], g2: [], g3: [] };
@@ -447,32 +455,191 @@ function getFormattedDate() {
 }
 
 function getTeamDivision(teamName) {
-  const cleanTeam = String(teamName || 'Unassigned').trim();
-  if (appConfig.teamDivisions && appConfig.teamDivisions[cleanTeam]) {
-    return appConfig.teamDivisions[cleanTeam];
+  const clean = String(teamName || 'Unassigned').trim();
+  if (appConfig.teamDivisions && appConfig.teamDivisions[clean]) {
+    return appConfig.teamDivisions[clean];
   }
-  return cleanTeam.toLowerCase().includes('squid') ? 'Recreational' : 'Competitive';
+  return clean.toLowerCase().includes('squid') ? 'Recreational' : 'Competitive';
 }
 
-window.onload = async () => {
+// --- INITIALIZATION & FIXED TEAM CODE GATE ---
+window.addEventListener('DOMContentLoaded', async () => {
   populateCourses();
   buildPlaceGrid();
-  try {
-    const res = await fetch(`${API_URL}?action=init`);
-    appConfig = await res.json();
-    if (!appConfig.teamDivisions) appConfig.teamDivisions = {};
-    populatePlayersAndTeams();
-    document.getElementById('loading').classList.add('hidden');
-    document.getElementById('view-student').classList.remove('hidden');
 
-    if (localStorage.getItem('mk_team_code') === appConfig.teamCode) {
-      showStudentForm();
-    }
-  } catch (err) {
-    document.getElementById('loading').innerHTML = `<p class="text-rose-400">Error connecting to Google Sheet. Check your API_URL.</p>`;
+  // Always start on the Student Gate (fixes the old undefined === undefined bypass)
+  document.getElementById('loading').classList.add('hidden');
+  document.getElementById('view-student').classList.remove('hidden');
+  document.getElementById('student-gate').classList.remove('hidden');
+  document.getElementById('student-form').classList.add('hidden');
+
+  // Re-validate saved student join code against Supabase if present
+  const savedCode = (localStorage.getItem('mk_team_code') || '').trim();
+  if (savedCode) {
+    document.getElementById('input-team-code').value = savedCode;
+    await unlockStudent(true);
   }
-};
 
+  initGoogleAuth();
+  const { data: { session } } = await supabase.auth.getSession();
+  if (session?.user) {
+    await handleCoachAuthenticated(session.user);
+  }
+});
+
+// --- GOOGLE SSO & SCHOOL-ADMIN-READY PROGRAM LOADER ---
+function initGoogleAuth() {
+  if (!window.google?.accounts?.id) {
+    setTimeout(initGoogleAuth, 300);
+    return;
+  }
+  window.google.accounts.id.initialize({
+    client_id: GOOGLE_CLIENT_ID,
+    callback: async (response) => {
+      const errEl = document.getElementById('coach-auth-error');
+      errEl.classList.add('hidden');
+      const { data, error } = await supabase.auth.signInWithIdToken({
+        provider: 'google',
+        token: response.credential
+      });
+      if (error || !data?.user) {
+        errEl.textContent = error?.message || 'Google sign-in failed.';
+        errEl.classList.remove('hidden');
+        return;
+      }
+      await handleCoachAuthenticated(data.user);
+    }
+  });
+  const btnTarget = document.getElementById('g-signin-btn');
+  if (btnTarget) {
+    window.google.accounts.id.renderButton(btnTarget, { theme: 'filled_blue', size: 'large', width: 280 });
+  }
+}
+
+async function handleCoachAuthenticated(user) {
+  document.getElementById('coach-gate').classList.add('hidden');
+
+  // 1. Check if user is an active School Admin or Assigned Coach via mk_school_members
+  const { data: memberships } = await supabase
+    .from('mk_school_members')
+    .select('school_id, role, status')
+    .eq('status', 'active')
+    .or(`user_id.eq.${user.id},invited_email.ilike.${user.email}`);
+
+  const schoolMembership = memberships && memberships[0] ? memberships[0] : null;
+
+  // 2. Load program owned by coach OR linked to their active school
+  let programQuery = supabase.from('mk_programs').select('*');
+  if (schoolMembership?.school_id) {
+    programQuery = programQuery.or(`owner_id.eq.${user.id},school_id.eq.${schoolMembership.school_id}`);
+  } else {
+    programQuery = programQuery.eq('owner_id', user.id);
+  }
+
+  const { data: programs, error } = await programQuery.order('created_at', { ascending: true });
+  if (error) {
+    alert('Error loading program: ' + error.message);
+    return;
+  }
+
+  if (!programs || programs.length === 0) {
+    document.getElementById('coach-onboarding').classList.remove('hidden');
+    return;
+  }
+
+  activeProgram = {
+    ...programs[0],
+    role: schoolMembership?.role === 'admin' ? 'School Admin' : 'Coach'
+  };
+
+  document.getElementById('coach-onboarding').classList.add('hidden');
+  document.getElementById('coach-dashboard').classList.remove('hidden');
+  document.getElementById('dash-program-name').textContent = activeProgram.program_name;
+  document.getElementById('dash-role-badge').textContent = activeProgram.role;
+  document.getElementById('dash-join-code').textContent = activeProgram.join_code;
+
+  await loadStats();
+}
+
+async function createMkProgram() {
+  const name = document.getElementById('setup-program-name').value.trim();
+  const code = document.getElementById('setup-join-code').value.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!name || code.length < 4) {
+    return alert('Enter a program name and a 4–12 character alphanumeric join code.');
+  }
+
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return alert('Please sign in with Google first.');
+
+  const { data, error } = await supabase
+    .from('mk_programs')
+    .insert({ owner_id: user.id, program_name: name, join_code: code })
+    .select()
+    .single();
+
+  if (error) {
+    return alert(error.message.includes('unique') ? 'That join code is already taken—try another.' : error.message);
+  }
+
+  await handleCoachAuthenticated(user);
+}
+
+async function coachSignOut() {
+  await supabase.auth.signOut();
+  activeProgram = null;
+  document.getElementById('coach-dashboard').classList.add('hidden');
+  document.getElementById('coach-onboarding').classList.add('hidden');
+  document.getElementById('coach-gate').classList.remove('hidden');
+}
+
+// --- STUDENT JOIN-CODE GATE & RACE SUBMISSION ---
+async function unlockStudent(isSilent = false) {
+  const code = document.getElementById('input-team-code').value.trim().toUpperCase();
+  const errEl = document.getElementById('gate-error');
+  if (!code) return;
+
+  const { data, error } = await supabase.rpc('get_mk_program_by_code', { p_code: code });
+  if (error || !data || !data.program) {
+    localStorage.removeItem('mk_team_code');
+    if (!isSilent) {
+      errEl.textContent = 'Incorrect team code. Double-check with your coach.';
+      errEl.classList.remove('hidden');
+    }
+    return;
+  }
+
+  errEl.classList.add('hidden');
+  activeJoinCode = data.program.join_code;
+  localStorage.setItem('mk_team_code', activeJoinCode);
+
+  appConfig.teams = (data.squads || []).map(s => s.squad_name);
+  appConfig.teamDivisions = {};
+  (data.squads || []).forEach(s => { appConfig.teamDivisions[s.squad_name] = s.division; });
+  appConfig.players = (data.athletes || []).map(a => ({
+    id: a.id,
+    name: a.display_name,
+    team: a.squad_name || 'Unassigned',
+    role: a.role || 'Starter'
+  }));
+
+  const badge = document.getElementById('student-program-badge');
+  if (badge) badge.textContent = `${data.program.program_name} • PlayVS 4v4`;
+
+  populatePlayersAndTeams();
+  document.getElementById('student-gate').classList.add('hidden');
+  document.getElementById('student-form').classList.remove('hidden');
+}
+
+function exitStudentGate() {
+  activeJoinCode = '';
+  localStorage.removeItem('mk_team_code');
+  document.getElementById('input-team-code').value = '';
+  document.getElementById('student-form').classList.add('hidden');
+  document.getElementById('session-receipt-card').classList.add('hidden');
+  document.getElementById('student-gate').classList.remove('hidden');
+}
+
+// --- STUDENT FORM HELPERS & SUBMISSION ---
 function setMatchType(type) {
   currentMatchType = type;
   const btnOff = document.getElementById('btn-type-official');
@@ -488,12 +655,8 @@ function setMatchType(type) {
 
 function populateCourses() {
   const dl = document.getElementById('course-list');
-  dl.innerHTML = '';
-  COURSES.forEach(c => {
-    const opt = document.createElement('option');
-    opt.value = c;
-    dl.appendChild(opt);
-  });
+  if (!dl) return;
+  dl.innerHTML = COURSES.map(c => `<option value="${c}"></option>`).join('');
 }
 
 function populatePlayersAndTeams() {
@@ -502,13 +665,14 @@ function populatePlayersAndTeams() {
   const teams = new Set(Array.isArray(appConfig.teams) ? appConfig.teams : []);
   const players = Array.isArray(appConfig.players) ? appConfig.players : [];
 
-  players.sort((a, b) => String(a.name).localeCompare(String(b.name))).forEach(p => {
+  [...players].sort((a, b) => String(a.name).localeCompare(String(b.name))).forEach(p => {
     const opt = document.createElement('option');
-    opt.value = p.name;
+    opt.value = p.id || p.name;
     opt.textContent = p.name;
+    opt.dataset.name = p.name;
     opt.dataset.team = p.team || 'Unassigned';
     sel.appendChild(opt);
-    if (p.team) teams.add(p.team);
+    if (p.team && p.team !== 'Unassigned') teams.add(p.team);
   });
 
   updateTeamDropdowns(teams);
@@ -517,9 +681,15 @@ function populatePlayersAndTeams() {
   buildBatchPlayerList();
 }
 
+function getStudentTeamInput() {
+  return document.getElementById('input-student-team') || document.getElementById('input-student-squad');
+}
+
 function updateStudentDivisionBadge() {
-  const team = document.getElementById('input-student-team').value.trim();
+  const inp = getStudentTeamInput();
+  const team = inp ? inp.value.trim() : '';
   const indicator = document.getElementById('student-division-indicator');
+  if (!indicator) return;
   if (!team) {
     indicator.textContent = 'Division: Auto-detected from team';
     return;
@@ -531,14 +701,16 @@ function updateStudentDivisionBadge() {
 function autoSelectTeam() {
   const sel = document.getElementById('select-player');
   const selectedOpt = sel.options[sel.selectedIndex];
-  if (selectedOpt && selectedOpt.dataset.team) {
-    document.getElementById('input-student-team').value = selectedOpt.dataset.team;
+  const inp = getStudentTeamInput();
+  if (selectedOpt && selectedOpt.dataset.team && inp) {
+    inp.value = selectedOpt.dataset.team;
     updateStudentDivisionBadge();
   }
 }
 
 function buildPlaceGrid() {
   const grid = document.getElementById('place-grid');
+  if (!grid) return;
   grid.innerHTML = '';
   for (let i = 1; i <= 8; i++) {
     const btn = document.createElement('button');
@@ -561,29 +733,24 @@ function switchTab(tab) {
   document.getElementById('nav-coach').className = tab === 'coach' ? 'px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium bg-indigo-600 text-white' : 'px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium bg-slate-700 text-slate-300';
 }
 
-function unlockStudent() {
-  const entered = document.getElementById('input-team-code').value.trim();
-  if (entered.toLowerCase() === appConfig.teamCode.toLowerCase()) {
-    localStorage.setItem('mk_team_code', appConfig.teamCode);
-    showStudentForm();
-  } else {
-    document.getElementById('gate-error').classList.remove('hidden');
-  }
-}
-
-function showStudentForm() {
-  document.getElementById('student-gate').classList.add('hidden');
-  document.getElementById('student-form').classList.remove('hidden');
-}
 async function submitRace() {
-  const player = document.getElementById('select-player').value;
-  const team = document.getElementById('input-student-team').value.trim() || 'Unassigned';
+  const sel = document.getElementById('select-player');
+  const athleteId = sel.value;
+  const playerName = sel.options[sel.selectedIndex]?.dataset?.name || '';
+  const teamInp = getStudentTeamInput();
+  const team = (teamInp ? teamInp.value.trim() : '') || 'Unassigned';
   const course = document.getElementById('input-course').value.trim();
   const division = getTeamDivision(team);
   const status = document.getElementById('submit-status');
   const btn = document.getElementById('btn-submit-race');
 
-  if (!player || !course || !selectedPlace) {
+  if (!activeJoinCode) {
+    status.textContent = "Session expired. Click Switch Team and re-enter your code.";
+    status.className = "text-center text-sm mt-3 text-rose-400";
+    status.classList.remove('hidden');
+    return;
+  }
+  if (!athleteId || !course || !selectedPlace) {
     status.textContent = "Please select your name, course, and placement.";
     status.className = "text-center text-sm mt-3 text-rose-400";
     status.classList.remove('hidden');
@@ -593,44 +760,34 @@ async function submitRace() {
   btn.disabled = true;
   btn.textContent = "Saving...";
 
-  try {
-    const res = await fetch(API_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({
-        action: 'logRace',
-        teamCode: appConfig.teamCode,
-        player, team, course,
-        place: selectedPlace,
-        matchType: currentMatchType,
-        division
-      })
-    });
-    const result = await res.json();
-    if (result.status === 'success') {
-      status.textContent = `Saved: ${player} finished #${selectedPlace} on ${course} (${division})!`;
-      status.className = "text-center text-sm mt-3 text-emerald-400 font-medium";
-      status.classList.remove('hidden');
+  const { error } = await supabase.rpc('submit_mk_race_log', {
+    p_join_code: activeJoinCode,
+    p_athlete_id: athleteId,
+    p_squad_name: team,
+    p_match_type: currentMatchType,
+    p_course_name: course,
+    p_placement: selectedPlace
+  });
 
-      sessionReceipts.push({ player, course, place: selectedPlace, matchType: currentMatchType, division });
-      renderReceipts();
-
-      document.getElementById('input-course').value = '';
-      selectedPlace = null;
-      document.querySelectorAll('.place-btn').forEach(b => b.classList.remove('bg-indigo-600', 'border-indigo-500'));
-    } else {
-      status.textContent = "Authorization error. Check Team Code.";
-      status.className = "text-center text-sm mt-3 text-rose-400";
-      status.classList.remove('hidden');
-    }
-  } catch (e) {
-    status.textContent = "Error saving race. Please try again.";
+  if (error) {
+    status.textContent = error.message || "Error saving race. Please try again.";
     status.className = "text-center text-sm mt-3 text-rose-400";
     status.classList.remove('hidden');
-  } finally {
-    btn.disabled = false;
-    btn.textContent = "Submit Race";
+  } else {
+    status.textContent = `Saved: ${playerName} finished #${selectedPlace} on ${course} (${division})!`;
+    status.className = "text-center text-sm mt-3 text-emerald-400 font-medium";
+    status.classList.remove('hidden');
+
+    sessionReceipts.push({ player: playerName, course, place: selectedPlace, matchType: currentMatchType, division });
+    renderReceipts();
+
+    document.getElementById('input-course').value = '';
+    selectedPlace = null;
+    document.querySelectorAll('.place-btn').forEach(b => b.classList.remove('bg-indigo-600', 'border-indigo-500'));
   }
+
+  btn.disabled = false;
+  btn.textContent = "Submit Race";
 }
 
 function renderReceipts() {
@@ -653,6 +810,202 @@ function clearReceipts() {
   renderReceipts();
 }
 
+// --- TEAM DROPDOWNS, DIVISIONS & ROSTER MANAGER (SUPABASE) ---
+function getTeamFilterEl() {
+  return document.getElementById('filter-team') || document.getElementById('filter-squad');
+}
+
+function updateTeamDropdowns(teamSet) {
+  const dl = document.getElementById('team-list') || document.getElementById('squad-list');
+  const filter = getTeamFilterEl();
+  const currentFilter = filter ? filter.value : 'ALL';
+
+  if (dl) dl.innerHTML = '';
+  if (filter) filter.innerHTML = '<option value="ALL">All Teams (Whole Program)</option>';
+
+  Array.from(teamSet).sort().forEach(t => {
+    if (dl) {
+      const opt1 = document.createElement('option');
+      opt1.value = t;
+      dl.appendChild(opt1);
+    }
+    if (filter) {
+      const opt2 = document.createElement('option');
+      opt2.value = t;
+      opt2.textContent = t;
+      filter.appendChild(opt2);
+    }
+  });
+  if (filter) filter.value = currentFilter || 'ALL';
+}
+
+function renderTeamDivisionSettings(teamSet) {
+  const container = document.getElementById('team-division-settings') || document.getElementById('squad-division-settings');
+  if (!container) return;
+  container.innerHTML = '';
+  const label = document.createElement('span');
+  label.className = 'text-xs font-bold uppercase tracking-wider text-slate-400';
+  label.textContent = 'Team League Tiers:';
+  container.appendChild(label);
+
+  const teams = Array.from(teamSet).filter(t => t && t !== 'Unassigned').sort();
+  if (teams.length === 0) {
+    const empty = document.createElement('span');
+    empty.className = 'text-xs text-slate-400';
+    empty.textContent = 'Add a racer with a team name below to configure league divisions.';
+    container.appendChild(empty);
+    return;
+  }
+
+  teams.forEach(tm => {
+    const currentDiv = getTeamDivision(tm);
+    const wrap = document.createElement('div');
+    wrap.className = 'flex items-center gap-1.5 bg-slate-800 px-2.5 py-1.5 rounded-lg border border-slate-700 text-xs';
+
+    const nameSpan = document.createElement('span');
+    nameSpan.className = 'font-semibold text-white';
+    nameSpan.textContent = `${tm}:`;
+
+    const sel = document.createElement('select');
+    sel.className = 'bg-slate-900 text-slate-200 border border-slate-600 rounded px-1.5 py-0.5 text-xs';
+    ['Competitive', 'Recreational'].forEach(optVal => {
+      const opt = document.createElement('option');
+      opt.value = optVal;
+      opt.textContent = optVal;
+      if (currentDiv === optVal) opt.selected = true;
+      sel.appendChild(opt);
+    });
+    sel.onchange = () => setTeamDivision(tm, sel.value);
+
+    wrap.appendChild(nameSpan);
+    wrap.appendChild(sel);
+    container.appendChild(wrap);
+  });
+}
+
+async function setTeamDivision(teamName, division) {
+  if (!activeProgram) return;
+  appConfig.teamDivisions[teamName] = division;
+  buildBatchPlayerList();
+  updateStudentDivisionBadge();
+
+  await supabase.from('mk_squads').upsert(
+    { program_id: activeProgram.id, squad_name: teamName, division },
+    { onConflict: 'program_id,squad_name' }
+  );
+}
+
+async function addPlayer() {
+  if (!activeProgram) return;
+  const nameInput = document.getElementById('new-player-name');
+  const teamInput = document.getElementById('new-player-team') || document.getElementById('new-player-squad');
+  const roleInput = document.getElementById('new-player-role');
+
+  const name = nameInput.value.trim();
+  const team = (teamInput ? teamInput.value.trim() : '') || 'Unassigned';
+  const role = roleInput.value;
+
+  if (!name) return;
+  if (name.includes('@')) {
+    return alert('FERPA Privacy Guardrail: Do not enter email addresses. Use First Name + Last Initial or Gamertag only.');
+  }
+
+  const btn = document.getElementById('btn-add-player');
+  btn.disabled = true; btn.textContent = "Adding...";
+
+  // Ensure team exists in mk_squads if named
+  if (team !== 'Unassigned') {
+    await supabase.from('mk_squads').upsert(
+      { program_id: activeProgram.id, squad_name: team, division: getTeamDivision(team) },
+      { onConflict: 'program_id,squad_name' }
+    );
+  }
+
+  const { error } = await supabase.from('mk_athletes').insert({
+    program_id: activeProgram.id,
+    squad_name: team,
+    display_name: name,
+    role,
+    status: 'active'
+  });
+
+  if (error) {
+    alert('Error adding racer: ' + error.message);
+  } else {
+    nameInput.value = '';
+    await loadStats();
+  }
+  btn.disabled = false; btn.textContent = "+ Add Racer";
+}
+
+function renderRosterManager() {
+  const tbody = document.getElementById('roster-table-body');
+  if (!tbody) return;
+  tbody.innerHTML = '';
+  if (!appConfig.players.length) {
+    tbody.innerHTML = '<tr><td colspan="3" class="p-4 text-center text-slate-400">No active racers added yet.</td></tr>';
+    return;
+  }
+  const datalistId = document.getElementById('team-list') ? 'team-list' : 'squad-list';
+  appConfig.players.forEach((p, idx) => {
+    const tr = document.createElement('tr');
+    tr.className = 'hover:bg-slate-700/30';
+    const roleBadge = p.role === 'Starter' ? 'bg-indigo-500/30 text-indigo-300' : 'bg-amber-500/20 text-amber-300';
+    tr.innerHTML = `
+      <td class="p-3 font-medium text-white">${p.name}</td>
+      <td class="p-3"><span class="text-xs px-2 py-0.5 rounded bg-slate-700 text-slate-200 mr-1">${p.team}</span><span class="text-xs px-2 py-0.5 rounded ${roleBadge}">${p.role}</span></td>
+      <td class="p-3 flex flex-wrap gap-2 items-center">
+        <input list="${datalistId}" id="move-team-${idx}" value="${p.team}" class="px-2.5 py-1 rounded bg-slate-900 border border-slate-600 text-xs text-white w-36">
+      </td>`;
+    const actionCell = tr.lastElementChild;
+    const roleSel = document.createElement('select');
+    roleSel.id = `move-role-${idx}`;
+    roleSel.className = 'px-2 py-1 rounded bg-slate-900 border border-slate-600 text-xs text-white';
+    ['Starter', 'Bench'].forEach(r => {
+      const opt = document.createElement('option');
+      opt.value = r; opt.textContent = r;
+      if (p.role === r) opt.selected = true;
+      roleSel.appendChild(opt);
+    });
+    const saveBtn = document.createElement('button');
+    saveBtn.className = 'px-3 py-1 bg-indigo-600 hover:bg-indigo-500 rounded text-xs font-bold text-white';
+    saveBtn.textContent = 'Save';
+    saveBtn.onclick = () => updatePlayer(p.id, idx);
+
+    const archiveBtn = document.createElement('button');
+    archiveBtn.className = 'px-2.5 py-1 bg-slate-700 hover:bg-rose-600/80 rounded text-xs font-bold text-slate-300 hover:text-white';
+    archiveBtn.textContent = 'Archive';
+    archiveBtn.onclick = () => archivePlayer(p.id, p.name);
+
+    actionCell.appendChild(roleSel);
+    actionCell.appendChild(saveBtn);
+    actionCell.appendChild(archiveBtn);
+    tbody.appendChild(tr);
+  });
+}
+
+async function updatePlayer(athleteId, idx) {
+  if (!activeProgram) return;
+  const team = document.getElementById(`move-team-${idx}`).value.trim() || 'Unassigned';
+  const role = document.getElementById(`move-role-${idx}`).value;
+
+  if (team !== 'Unassigned') {
+    await supabase.from('mk_squads').upsert(
+      { program_id: activeProgram.id, squad_name: team, division: getTeamDivision(team) },
+      { onConflict: 'program_id,squad_name' }
+    );
+  }
+  await supabase.from('mk_athletes').update({ squad_name: team, role }).eq('id', athleteId);
+  await loadStats();
+}
+
+async function archivePlayer(athleteId, name) {
+  if (!confirm(`Archive ${name}? Their past race stats remain in team history, but they will be hidden from active dropdowns.`)) return;
+  await supabase.from('mk_athletes').update({ status: 'archived' }).eq('id', athleteId);
+  await loadStats();
+}
+
+// --- BATCH RACE LOGGER ---
 function buildBatchPlayerList() {
   const container = document.getElementById('batch-player-list');
   if (!container) return;
@@ -661,39 +1014,36 @@ function buildBatchPlayerList() {
   players.sort((a, b) => String(a.name).localeCompare(String(b.name)));
 
   if (players.length === 0) {
-    container.innerHTML = '<p class="text-xs text-slate-400">No active players found in your Google Sheet Players tab.</p>';
+    container.innerHTML = '<p class="text-xs text-slate-400">No active racers added yet.</p>';
     return;
   }
 
-  container.innerHTML = players.map((p, idx) => {
-    const safeName = String(p.name || '').replace(/'/g, "\\'");
-    const safeTeam = String(p.team || 'Unassigned').replace(/'/g, "\\'");
-    return `
-      <div class="bg-slate-900/80 p-3 rounded-lg border border-slate-700 flex flex-col gap-2">
-        <label class="flex items-center justify-between cursor-pointer select-none">
-          <span class="flex items-center gap-2 text-sm font-bold text-white">
-            <input type="checkbox" id="batch-chk-${idx}" onchange="toggleBatchPlayer(${idx}, '${safeName}', '${safeTeam}')" class="w-4 h-4 rounded text-indigo-600 bg-slate-800 border-slate-600">
-            ${p.name}
-          </span>
-          <span class="text-[11px] text-slate-400">${p.team || 'Unassigned'} (${getTeamDivision(p.team)})</span>
-        </label>
-        <div id="batch-places-${idx}" class="hidden grid grid-cols-8 gap-1 pt-1">
-          ${Array.from({ length: 8 }, (_, n) => n + 1).map(num => `
-            <button type="button" id="batch-btn-${idx}-${num}" onclick="setBatchPlace(${idx}, ${num})"
-              class="py-1.5 rounded bg-slate-800 border border-slate-600 text-xs font-bold text-slate-300 hover:border-indigo-400">
-              ${num}
-            </button>
-          `).join('')}
-        </div>
-      </div>`;
-  }).join('');
+  container.innerHTML = players.map((p, idx) => `
+    <div class="bg-slate-900/80 p-3 rounded-lg border border-slate-700 flex flex-col gap-2">
+      <label class="flex items-center justify-between cursor-pointer select-none">
+        <span class="flex items-center gap-2 text-sm font-bold text-white">
+          <input type="checkbox" id="batch-chk-${idx}" onchange="toggleBatchPlayer(${idx})" class="w-4 h-4 rounded text-indigo-600 bg-slate-800 border-slate-600">
+          ${p.name}
+        </span>
+        <span class="text-[11px] text-slate-400">${p.team || 'Unassigned'} (${getTeamDivision(p.team)})</span>
+      </label>
+      <div id="batch-places-${idx}" class="hidden grid grid-cols-8 gap-1 pt-1">
+        ${Array.from({ length: 8 }, (_, n) => n + 1).map(num => `
+          <button type="button" id="batch-btn-${idx}-${num}" onclick="setBatchPlace(${idx}, ${num})"
+            class="py-1.5 rounded bg-slate-800 border border-slate-600 text-xs font-bold text-slate-300 hover:border-indigo-400">
+            ${num}
+          </button>
+        `).join('')}
+      </div>
+    </div>`).join('');
 }
 
-function toggleBatchPlayer(idx, playerName, teamName) {
+function toggleBatchPlayer(idx) {
+  const p = [...appConfig.players].sort((a, b) => String(a.name).localeCompare(String(b.name)))[idx];
   const checked = document.getElementById(`batch-chk-${idx}`).checked;
   const placeRow = document.getElementById(`batch-places-${idx}`);
-  if (checked) {
-    batchSelections[idx] = { player: playerName, team: teamName, place: null };
+  if (checked && p) {
+    batchSelections[idx] = { id: p.id, player: p.name, team: p.team || 'Unassigned', place: null };
     placeRow.classList.remove('hidden');
   } else {
     delete batchSelections[idx];
@@ -715,25 +1065,31 @@ function setBatchPlace(idx, placeNum) {
 }
 
 async function submitBatchRace() {
+  if (!activeProgram) return;
   const customDate = document.getElementById('batch-date').value;
   const course = document.getElementById('batch-course').value.trim();
   const matchType = document.getElementById('batch-type').value;
   const divOverride = document.getElementById('batch-division-override').value;
   const status = document.getElementById('batch-status');
   const btn = document.getElementById('btn-batch-submit');
+  const ptsMap = { 1: 10, 2: 8, 3: 6, 4: 5, 5: 4, 6: 3, 7: 2, 8: 1 };
 
-  const entries = Object.values(batchSelections)
+  const rowsToInsert = Object.values(batchSelections)
     .filter(item => item && item.place)
     .map(item => ({
-      player: item.player,
-      team: item.team,
-      course,
-      place: item.place,
-      matchType,
-      division: divOverride === 'AUTO' ? getTeamDivision(item.team) : divOverride
+      program_id: activeProgram.id,
+      athlete_id: item.id,
+      player_name: item.player,
+      squad_name: item.team,
+      race_date: customDate,
+      match_type: matchType,
+      division: divOverride === 'AUTO' ? getTeamDivision(item.team) : divOverride,
+      course_name: course,
+      placement: item.place,
+      points: ptsMap[item.place] || 0
     }));
 
-  if (!customDate || !course || entries.length === 0) {
+  if (!customDate || !course || rowsToInsert.length === 0) {
     status.textContent = "Select a date, course, and check at least one racer with a 1–8 placement.";
     status.className = "text-xs text-rose-400";
     status.classList.remove('hidden');
@@ -743,199 +1099,30 @@ async function submitBatchRace() {
   btn.disabled = true;
   btn.textContent = "Saving Batch...";
 
-  try {
-    const res = await fetch(API_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ action: 'logRace', teamCode: appConfig.teamCode, coachPin: verifiedCoachPin, customDate, entries })
-    });
-    const result = await res.json();
-    if (result.status === 'success') {
-      status.textContent = `Saved ${entries.length} placements for ${course} (${customDate})!`;
-      status.className = "text-xs text-emerald-400 font-medium";
-      status.classList.remove('hidden');
-      document.getElementById('batch-course').value = '';
-      buildBatchPlayerList();
-      await loadStats();
-    } else {
-      status.textContent = result.message || "Error saving race batch.";
-      status.className = "text-xs text-rose-400";
-      status.classList.remove('hidden');
-    }
-  } catch (e) {
-    status.textContent = "Network error saving race batch. Refresh to check sheet.";
+  const { error } = await supabase.from('mk_races').insert(rowsToInsert);
+  if (error) {
+    status.textContent = "Error saving race batch: " + error.message;
     status.className = "text-xs text-rose-400";
     status.classList.remove('hidden');
-  } finally {
-    btn.disabled = false;
-    btn.textContent = "Save Race Batch";
-  }
-}
-
-function unlockCoach() {
-  const entered = document.getElementById('input-coach-pin').value.trim();
-  if (entered === appConfig.coachPin) {
-    verifiedCoachPin = entered;
-    document.getElementById('coach-gate').classList.add('hidden');
-    document.getElementById('coach-dashboard').classList.remove('hidden');
-    loadStats();
   } else {
-    document.getElementById('pin-error').classList.remove('hidden');
+    status.textContent = `Saved ${rowsToInsert.length} placements for ${course} (${customDate})!`;
+    status.className = "text-xs text-emerald-400 font-medium";
+    status.classList.remove('hidden');
+    document.getElementById('batch-course').value = '';
+    buildBatchPlayerList();
+    await loadStats();
   }
+
+  btn.disabled = false;
+  btn.textContent = "Save Race Batch";
 }
 
-function updateTeamDropdowns(teamSet) {
-  const dl = document.getElementById('team-list');
-  const filter = document.getElementById('filter-team');
-  const currentFilter = filter.value;
-
-  dl.innerHTML = '';
-  filter.innerHTML = '<option value="ALL">All Teams (Whole Program)</option>';
-
-  Array.from(teamSet).sort().forEach(s => {
-    const opt1 = document.createElement('option');
-    opt1.value = s;
-    dl.appendChild(opt1);
-
-    const opt2 = document.createElement('option');
-    opt2.value = s;
-    opt2.textContent = s;
-    filter.appendChild(opt2);
-  });
-  filter.value = currentFilter || 'ALL';
-}
-
-function renderTeamDivisionSettings(teamSet) {
-  const container = document.getElementById('team-division-settings');
-  if (!container) return;
-  container.innerHTML = '';
-  const label = document.createElement('span');
-  label.className = 'text-xs font-bold uppercase tracking-wider text-slate-400';
-  label.textContent = 'Team League Tiers:';
-  container.appendChild(label);
-
-  const teams = Array.from(teamSet).filter(s => s && s !== 'Unassigned').sort();
-  teams.forEach(sq => {
-    const currentDiv = getTeamDivision(sq);
-    const wrap = document.createElement('div');
-    wrap.className = 'flex items-center gap-1.5 bg-slate-800 px-2.5 py-1.5 rounded-lg border border-slate-700 text-xs';
-
-    const nameSpan = document.createElement('span');
-    nameSpan.className = 'font-semibold text-white';
-    nameSpan.textContent = `${sq}:`;
-
-    const sel = document.createElement('select');
-    sel.className = 'bg-slate-900 text-slate-200 border border-slate-600 rounded px-1.5 py-0.5 text-xs';
-    ['Competitive', 'Recreational'].forEach(optVal => {
-      const opt = document.createElement('option');
-      opt.value = optVal;
-      opt.textContent = optVal;
-      if (currentDiv === optVal) opt.selected = true;
-      sel.appendChild(opt);
-    });
-    sel.onchange = () => setTeamDivision(sq, sel.value);
-
-    wrap.appendChild(nameSpan);
-    wrap.appendChild(sel);
-    container.appendChild(wrap);
-  });
-}
-
-async function setTeamDivision(teamName, division) {
-  appConfig.teamDivisions[teamName] = division;
-  buildBatchPlayerList();
-  updateStudentDivisionBadge();
-  await fetch(API_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify({ action: 'saveTeamDivisions', coachPin: verifiedCoachPin, teamDivisions: appConfig.teamDivisions })
-  });
-}
-async function addPlayer() {
-  const nameInput = document.getElementById('new-player-name');
-  const teamInput = document.getElementById('new-player-team');
-  const roleInput = document.getElementById('new-player-role');
-  const name = nameInput.value.trim();
-  const team = teamInput.value.trim() || 'Unassigned';
-  const role = roleInput.value;
-  if (!name) return;
-
-  const btn = document.getElementById('btn-add-player');
-  btn.disabled = true; btn.textContent = "Adding...";
-  await fetch(API_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify({ action: 'addPlayer', coachPin: verifiedCoachPin, name, team, role })
-  });
-  appConfig.players.push({ name, team, role });
-  populatePlayersAndTeams();
-  nameInput.value = ''; btn.disabled = false; btn.textContent = "+ Add Racer";
-}
-
-function renderRosterManager() {
-  const tbody = document.getElementById('roster-table-body');
-  tbody.innerHTML = '';
-  if (!appConfig.players.length) {
-    tbody.innerHTML = '<tr><td colspan="3" class="p-4 text-center text-slate-400">No players added yet.</td></tr>';
-    return;
-  }
-  appConfig.players.forEach((p, idx) => {
-    const tr = document.createElement('tr');
-    tr.className = 'hover:bg-slate-700/30';
-    const roleBadge = p.role === 'Starter' ? 'bg-indigo-500/30 text-indigo-300' : 'bg-amber-500/20 text-amber-300';
-    tr.innerHTML = `
-      <td class="p-3 font-medium text-white">${p.name}</td>
-      <td class="p-3"><span class="text-xs px-2 py-0.5 rounded bg-slate-700 text-slate-200 mr-1">${p.team}</span><span class="text-xs px-2 py-0.5 rounded ${roleBadge}">${p.role}</span></td>
-      <td class="p-3 flex flex-wrap gap-2 items-center">
-        <input list="team-list" id="move-team-${idx}" value="${p.team}" class="px-2.5 py-1 rounded bg-slate-900 border border-slate-600 text-xs text-white w-36">
-      </td>`;
-    const actionCell = tr.lastElementChild;
-    const roleSel = document.createElement('select');
-    roleSel.id = `move-role-${idx}`;
-    roleSel.className = 'px-2 py-1 rounded bg-slate-900 border border-slate-600 text-xs text-white';
-    ['Starter', 'Bench'].forEach(r => {
-      const opt = document.createElement('option');
-      opt.value = r; opt.textContent = r;
-      if (p.role === r) opt.selected = true;
-      roleSel.appendChild(opt);
-    });
-    const saveBtn = document.createElement('button');
-    saveBtn.className = 'px-3 py-1 bg-indigo-600 hover:bg-indigo-500 rounded text-xs font-bold text-white';
-    saveBtn.textContent = 'Save';
-    saveBtn.onclick = () => updatePlayer(p.name, idx);
-    actionCell.appendChild(roleSel);
-    actionCell.appendChild(saveBtn);
-    tbody.appendChild(tr);
-  });
-}
-
-async function updatePlayer(name, idx) {
-  const team = document.getElementById(`move-team-${idx}`).value.trim() || 'Unassigned';
-  const role = document.getElementById(`move-role-${idx}`).value;
-  await fetch(API_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify({ action: 'updatePlayer', coachPin: verifiedCoachPin, name, team, role })
-  });
-  const playerObj = appConfig.players.find(p => p.name === name);
-  if (playerObj) { playerObj.team = team; playerObj.role = role; }
-  populatePlayersAndTeams(); renderTables();
-}
-
-function getChronologicalLogs(logsArray) {
-  return [...logsArray].sort((a, b) => {
-    const tA = new Date(a.at(0)).getTime() || 0;
-    const tB = new Date(b.at(0)).getTime() || 0;
-    if (tA !== tB) return tA - tB;
-    return (Number(a.at(8)) || 0) - (Number(b.at(8)) || 0);
-  });
-}
-
+// --- ANALYTICS, STANDINGS, COURSE LAB & PLAYBOOKS (SUPABASE) ---
 function calculatePlayerTrend(pLogs) {
   if (pLogs.length < 6) return { last12Avg: null, delta: 0, badgeHTML: '' };
-  const seasonAvg = pLogs.reduce((acc, r) => acc + Number(r.at(3)), 0) / pLogs.length;
+  const seasonAvg = pLogs.reduce((acc, r) => acc + Number(r.placement), 0) / pLogs.length;
   const recent = pLogs.slice(-12);
-  const last12Avg = recent.reduce((acc, r) => acc + Number(r.at(3)), 0) / recent.length;
+  const last12Avg = recent.reduce((acc, r) => acc + Number(r.placement), 0) / recent.length;
   const delta = seasonAvg - last12Avg;
   let badgeHTML = '';
 
@@ -952,18 +1139,54 @@ function calculatePlayerTrend(pLogs) {
 }
 
 async function loadStats() {
-  const res = await fetch(`${API_URL}?action=stats`);
-  const data = await res.json();
-  allLogs = getChronologicalLogs(data.logs || []);
-  const allTeams = new Set([...(appConfig.teams || []), ...appConfig.players.map(p => p.team)]);
-  allLogs.forEach(r => { if (r.at(5)) allTeams.add(String(r.at(5)).trim()); });
+  if (!activeProgram) return;
+
+  const [squadsRes, athletesRes, racesRes] = await Promise.all([
+    supabase.from('mk_squads').select('*').eq('program_id', activeProgram.id).order('squad_name', { ascending: true }),
+    supabase.from('mk_athletes').select('*').eq('program_id', activeProgram.id).eq('status', 'active').order('display_name', { ascending: true }),
+    supabase.from('mk_races').select('*').eq('program_id', activeProgram.id).order('race_date', { ascending: true }).order('created_at', { ascending: true })
+  ]);
+
+  if (racesRes.error) {
+    console.error('Error loading races:', racesRes.error);
+    return;
+  }
+
+  appConfig.teams = (squadsRes.data || []).map(s => s.squad_name);
+  appConfig.teamDivisions = {};
+  (squadsRes.data || []).forEach(s => { appConfig.teamDivisions[s.squad_name] = s.division; });
+
+  appConfig.players = (athletesRes.data || []).map(a => ({
+    id: a.id,
+    name: a.display_name,
+    team: a.squad_name || 'Unassigned',
+    role: a.role || 'Starter'
+  }));
+
+  allLogs = (racesRes.data || []).map(r => ({
+    id: r.id,
+    date: r.race_date,
+    player: r.player_name,
+    course: r.course_name,
+    placement: Number(r.placement),
+    points: Number(r.points),
+    team: r.squad_name || 'Unassigned',
+    matchType: r.match_type || 'Official',
+    division: r.division || getTeamDivision(r.squad_name)
+  }));
+
+  const allTeams = new Set([...appConfig.teams, ...appConfig.players.map(p => p.team)]);
+  allLogs.forEach(r => { if (r.team && r.team !== 'Unassigned') allTeams.add(String(r.team).trim()); });
+
+  populatePlayersAndTeams();
   updateTeamDropdowns(allTeams);
   renderTeamDivisionSettings(allTeams);
   renderTables();
 }
 
 function getFilteredLogs() {
-  const selectedTeam = document.getElementById('filter-team').value;
+  const filterEl = getTeamFilterEl();
+  const selectedTeam = filterEl ? filterEl.value : 'ALL';
   const selectedType = document.getElementById('filter-match-type').value;
   const selectedDiv = document.getElementById('filter-division').value;
 
@@ -972,15 +1195,9 @@ function getFilteredLogs() {
     : new Set(appConfig.players.filter(p => String(p.team || '').trim() === selectedTeam).map(p => p.name));
 
   return allLogs.filter(r => {
-    const player = String(r.at(1) || '').trim();
-    const rowTeam = String(r.at(5) || 'Unassigned').trim();
-    const rowType = String(r.at(6) || 'Official').trim();
-    const rowDiv = String(r.at(7) || getTeamDivision(rowTeam)).trim();
-
-    const matchesTeam = selectedTeam === 'ALL' || rowTeam === selectedTeam || (teamRosterNames && teamRosterNames.has(player));
-    const matchesType = selectedType === 'ALL' || rowType === selectedType;
-    const matchesDiv = selectedDiv === 'ALL' || rowDiv === selectedDiv;
-
+    const matchesTeam = selectedTeam === 'ALL' || r.team === selectedTeam || (teamRosterNames && teamRosterNames.has(r.player));
+    const matchesType = selectedType === 'ALL' || r.matchType === selectedType;
+    const matchesDiv = selectedDiv === 'ALL' || r.division === selectedDiv;
     return matchesTeam && matchesType && matchesDiv;
   });
 }
@@ -992,48 +1209,49 @@ function fmtAvg(sum, count) {
 }
 
 function renderTables() {
-  const selectedTeam = document.getElementById('filter-team').value;
+  const filterEl = getTeamFilterEl();
+  const selectedTeam = filterEl ? filterEl.value : 'ALL';
   const filteredLogs = getFilteredLogs();
-  const teamBtn = document.getElementById('btn-team-card');
+  const playbookBtn = document.getElementById('btn-team-card') || document.getElementById('btn-squad-card');
   const sbPanel = document.getElementById('starter-bench-panel');
 
- sbPanel.classList.remove('hidden');
+  if (sbPanel) sbPanel.classList.remove('hidden');
   updateStarterBenchPanel(selectedTeam, filteredLogs);
 
-  if (selectedTeam !== 'ALL') {
-    teamBtn.classList.remove('hidden');
-  } else {
-    teamBtn.classList.add('hidden');
+  if (playbookBtn) {
+    playbookBtn.classList.toggle('hidden', selectedTeam === 'ALL');
   }
 
   const playerStats = {}, courseStats = {}, styleStats = {};
   filteredLogs.forEach(r => {
-    const [time, player, course, rawPlace, rawPts, team] = r;
-    const place = Number(rawPlace), pts = Number(rawPts);
+    const { date, player, course, placement, points, team } = r;
     const rosterInfo = appConfig.players.find(p => p.name === player);
     const displayTeam = rosterInfo ? rosterInfo.team : String(team || 'Unassigned').trim();
     const displayRole = rosterInfo ? rosterInfo.role : 'Starter';
 
     if (!playerStats[player]) playerStats[player] = { team: displayTeam, role: displayRole, logs: [], races: 0, totalPlace: 0, totalPts: 0, courses: {} };
     playerStats[player].logs.push(r);
-    playerStats[player].races++; playerStats[player].totalPlace += place; playerStats[player].totalPts += pts;
+    playerStats[player].races++;
+    playerStats[player].totalPlace += placement;
+    playerStats[player].totalPts += points;
     if (!playerStats[player].courses[course]) playerStats[player].courses[course] = { count: 0, sum: 0 };
-    playerStats[player].courses[course].count++; playerStats[player].courses[course].sum += place;
+    playerStats[player].courses[course].count++;
+    playerStats[player].courses[course].sum += placement;
 
-       const dateKey = time ? new Date(time).toISOString().slice(0, 10) : 'unknown';
-    const sessionKey = `${dateKey}_${String(team || 'Unassigned').trim()}`;
-
+    const sessionKey = `${date || 'unknown'}_${String(team || 'Unassigned').trim()}`;
     if (!courseStats[course]) courseStats[course] = { count: 0, sum: 0, sessions: new Set(), racers: {} };
     courseStats[course].sessions.add(sessionKey);
     courseStats[course].count = courseStats[course].sessions.size;
-    courseStats[course].sum += place;
+    courseStats[course].sum += placement;
     courseStats[course].totalLogs = (courseStats[course].totalLogs || 0) + 1;
     if (!courseStats[course].racers[player]) courseStats[course].racers[player] = { count: 0, sum: 0 };
-    courseStats[course].racers[player].count++; courseStats[course].racers[player].sum += place;
+    courseStats[course].racers[player].count++;
+    courseStats[course].racers[player].sum += placement;
 
     const style = TRACK_STYLES[course] || 'General';
     if (!styleStats[style]) styleStats[style] = { count: 0, sum: 0 };
-    styleStats[style].count++; styleStats[style].sum += place;
+    styleStats[style].count++;
+    styleStats[style].sum += placement;
   });
 
   const driverRows = Object.entries(playerStats).map(([name, d]) => {
@@ -1066,6 +1284,7 @@ function renderTables() {
 
   renderCourseAndPracticeTables(courseStats, styleStats);
 }
+
 function toggleAllCoursesTable() {
   const wrapper = document.getElementById('full-course-table-wrapper');
   const btn = document.getElementById('btn-toggle-courses');
@@ -1074,8 +1293,9 @@ function toggleAllCoursesTable() {
 }
 
 function renderCourseAndPracticeTables(courseStats, styleStats) {
-  const selectedTeam = document.getElementById('filter-team').value;
-  const scopeLabel = selectedTeam === 'ALL' ? 'Whole Program' : selectedteam;
+  const filterEl = getTeamFilterEl();
+  const selectedTeam = filterEl ? filterEl.value : 'ALL';
+  const scopeLabel = selectedTeam === 'ALL' ? 'Whole Program' : selectedTeam;
 
   const topHeader = document.getElementById('top-tracks-header');
   if (topHeader) topHeader.textContent = `${scopeLabel}: Top 4 Tracks`;
@@ -1098,7 +1318,6 @@ function renderCourseAndPracticeTables(courseStats, styleStats) {
     };
   }).sort((a, b) => (a.count >= 3 ? 0 : 1) - (b.count >= 3 ? 0 : 1) || a.avgNum - b.avgNum);
 
-  // 1. Render Top 4 Tracks
   const top4El = document.getElementById('top-4-tracks-list');
   const top4Tracks = courseRows.slice(0, 4);
   if (top4Tracks.length === 0) {
@@ -1115,7 +1334,6 @@ function renderCourseAndPracticeTables(courseStats, styleStats) {
       </div>`).join('');
   }
 
-  // 2. Determine Dominant Style from the Top 4 Tracks (with overall styleStats fallback)
   const pracHeader = document.getElementById('practice-style-header');
   const prac4El = document.getElementById('practice-4-tracks-list');
   const styleEntries = Object.entries(styleStats)
@@ -1124,11 +1342,8 @@ function renderCourseAndPracticeTables(courseStats, styleStats) {
 
   if (top4Tracks.length > 0 && styleEntries.length > 0) {
     const top4StyleCounts = {};
-    top4Tracks.forEach(t => {
-      top4StyleCounts[t.style] = (top4StyleCounts[t.style] || 0) + 1;
-    });
+    top4Tracks.forEach(t => { top4StyleCounts[t.style] = (top4StyleCounts[t.style] || 0) + 1; });
 
-    // Pick the style that appears most in the Top 4 (tie-broken by best overall style avg)
     const targetStyleName = Object.entries(top4StyleCounts)
       .sort((a, b) => b[1] - a[1] || (styleStats[a[0]].sum / styleStats[a[0]].count) - (styleStats[b[0]].sum / styleStats[b[0]].count))
       .at(0)[0];
@@ -1138,14 +1353,10 @@ function renderCourseAndPracticeTables(courseStats, styleStats) {
 
     pracHeader.textContent = `${scopeLabel} Practice Lab: 4 ${targetStyleName} Picks`;
 
-    // Score unplayed tracks dynamically using team-specific deterministic seed + style match
     const teamSeed = scopeLabel.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
     const unplayedMatching = COURSES
       .filter(c => TRACK_STYLES[c] === targetStyleName && (!courseStats[c] || courseStats[c].count === 0))
-      .map((track, idx) => ({
-        track,
-        rankKey: ((idx * 31 + teamSeed) % 97)
-      }))
+      .map((track, idx) => ({ track, rankKey: ((idx * 31 + teamSeed) % 97) }))
       .sort((a, b) => a.rankKey - b.rankKey)
       .slice(0, 4)
       .map(item => item.track);
@@ -1168,7 +1379,6 @@ function renderCourseAndPracticeTables(courseStats, styleStats) {
     prac4El.innerHTML = '<p class="text-slate-400">Log races to unlock style-matched practice suggestions.</p>';
   }
 
-  // 3. Populate Full Table
   document.getElementById('course-table-body').innerHTML = courseRows.map(c => `
     <tr class="hover:bg-slate-700/30">
       <td class="p-3 font-medium text-white">${c.course}</td>
@@ -1178,7 +1388,7 @@ function renderCourseAndPracticeTables(courseStats, styleStats) {
       <td class="p-3 text-slate-300">${c.topRacer}</td>
     </tr>`).join('') || '<tr><td colspan="5" class="p-4 text-center text-slate-400">No course data yet.</td></tr>';
 }
-  
+
 function updateStarterBenchPanel(teamName, logs) {
   const starters = appConfig.players
     .filter(p => (teamName === 'ALL' || p.team === teamName) && p.role === 'Starter')
@@ -1189,10 +1399,8 @@ function updateStarterBenchPanel(teamName, logs) {
 
   let sSum = 0, sCount = 0, bSum = 0, bCount = 0;
   logs.forEach(r => {
-    const player = r.at(1);
-    const place = Number(r.at(3));
-    if (starters.includes(player)) { sSum += place; sCount++; }
-    if (bench.includes(player)) { bSum += place; bCount++; }
+    if (starters.includes(r.player)) { sSum += r.placement; sCount++; }
+    if (bench.includes(r.player)) { bSum += r.placement; bCount++; }
   });
 
   document.getElementById('starter-count').textContent = `${starters.length} Assigned`;
@@ -1203,27 +1411,28 @@ function updateStarterBenchPanel(teamName, logs) {
   document.getElementById('bench-sub').textContent = `${bCount} total races logged`;
 }
 
+// --- PLAYER CARD & 3-GAME MATCH PLAYBOOK ---
 function openPlayerCard(playerName) {
   document.getElementById('lineup-builder-controls').classList.add('hidden');
   const matchType = document.getElementById('filter-match-type').value;
   const selectedDiv = document.getElementById('filter-division').value;
   const dateStamp = getFormattedDate();
-  const pLogs = allLogs.filter(r => {
-    const [time, player, course, place, pts, team, mType, div] = r;
-    const rowType = String(mType || 'Official').trim();
-    const rowDiv = String(div || getTeamDivision(team)).trim();
-    return player === playerName && (matchType === 'ALL' || rowType === matchType) && (selectedDiv === 'ALL' || rowDiv === selectedDiv);
-  });
+  const pLogs = allLogs.filter(r =>
+    r.player === playerName &&
+    (matchType === 'ALL' || r.matchType === matchType) &&
+    (selectedDiv === 'ALL' || r.division === selectedDiv)
+  );
 
   const rosterInfo = appConfig.players.find(p => p.name === playerName) || { team: 'Unassigned', role: 'Starter' };
-  const sumPlace = pLogs.reduce((acc, r) => acc + Number(r.at(3)), 0);
-  const totalPts = pLogs.reduce((acc, r) => acc + Number(r.at(4)), 0);
+  const sumPlace = pLogs.reduce((acc, r) => acc + r.placement, 0);
+  const totalPts = pLogs.reduce((acc, r) => acc + r.points, 0);
   const trend = calculatePlayerTrend(pLogs);
 
   const trackMap = {};
-  pLogs.forEach(([time, player, course, place]) => {
-    if (!trackMap[course]) trackMap[course] = { count: 0, sum: 0 };
-    trackMap[course].count++; trackMap[course].sum += Number(place);
+  pLogs.forEach(r => {
+    if (!trackMap[r.course]) trackMap[r.course] = { count: 0, sum: 0 };
+    trackMap[r.course].count++;
+    trackMap[r.course].sum += r.placement;
   });
 
   const sortedTracks = Object.entries(trackMap).map(([course, d]) => ({
@@ -1233,6 +1442,7 @@ function openPlayerCard(playerName) {
   const topTrackName = sortedTracks.at(0) ? sortedTracks.at(0).course : 'N/A';
   currentCardTitle = `${playerName.replace(/\s+/g, '_')}_Stats_${dateStamp.replace(/[\s,]+/g, '_')}`;
   const largeTrendIcon = trend.badgeHTML ? trend.badgeHTML.replace('w-4 h-4', 'w-7 h-7').replace('ml-1.5', 'ml-2') : '';
+
   document.getElementById('print-area').innerHTML = `
     <div class="w-full space-y-6">
       <div class="border-b border-slate-700 pb-4 flex justify-between items-start print-light">
@@ -1265,19 +1475,21 @@ function openPlayerCard(playerName) {
       <div>
         <h4 class="font-bold text-sm uppercase tracking-wider text-slate-300 print-text-dark mb-2">Recent Race Log (Chronological Last 12)</h4>
         <div class="grid grid-cols-2 gap-2 text-xs">
-          ${pLogs.slice(-12).reverse().map(([time, player, course, place]) => {
-            const dStr = time ? new Date(time).toLocaleDateString('en-US', { month: 'numeric', day: 'numeric' }) : '';
-            return `<div class="bg-slate-900 px-3 py-2 rounded border border-slate-700 flex justify-between items-center gap-2 print-light"><span class="text-slate-200 print-text-dark leading-snug"><span class="text-slate-400 mr-1">${dStr}</span>${course}</span><span class="font-bold text-indigo-400 shrink-0">#${place}</span></div>`;
-          }).join('')}
+          ${pLogs.slice(-12).reverse().map(r => `
+            <div class="bg-slate-900 px-3 py-2 rounded border border-slate-700 flex justify-between items-center gap-2 print-light">
+              <span class="text-slate-200 print-text-dark leading-snug"><span class="text-slate-400 mr-1">${r.date ? r.date.slice(5) : ''}</span>${r.course}</span>
+              <span class="font-bold text-indigo-400 shrink-0">#${r.placement}</span>
+            </div>`).join('')}
         </div>
       </div>
       <p class="text-[11px] text-slate-400 print-text-muted">* Fewer than 3 races logged on track.</p>
     </div>`;
   document.getElementById('card-modal').classList.remove('hidden');
 }
-  
+
 function openTeamCard() {
-  const teamName = document.getElementById('filter-team').value;
+  const filterEl = getTeamFilterEl();
+  const teamName = filterEl ? filterEl.value : 'ALL';
   if (!teamName || teamName === 'ALL') return;
 
   const teamPlayers = appConfig.players.filter(p => String(p.team || '').trim() === teamName);
@@ -1303,9 +1515,9 @@ function renderInFormSuggestions(teamPlayers) {
   const box = document.getElementById('in-form-suggestions');
   const logs = getFilteredLogs();
   const scored = teamPlayers.map(p => {
-    const pLogs = logs.filter(r => r.at(1) === p.name);
+    const pLogs = logs.filter(r => r.player === p.name);
     const recent = pLogs.slice(-12);
-    const recentAvg = recent.length ? recent.reduce((a, r) => a + Number(r.at(3)), 0) / recent.length : 99;
+    const recentAvg = recent.length ? recent.reduce((a, r) => a + r.placement, 0) / recent.length : 99;
     const trend = calculatePlayerTrend(pLogs);
     return { name: p.name, role: p.role, recentAvg, count: recent.length, badgeHTML: trend.badgeHTML };
   }).filter(x => x.count > 0).sort((a, b) => a.recentAvg - b.recentAvg);
@@ -1344,28 +1556,32 @@ function toggleGamePlayer(gameKey, playerName, checkbox) {
   } else {
     gameLineups[gameKey] = list.filter(n => n !== playerName);
   }
-  const teamPlayers = appConfig.players.filter(p => p.team === document.getElementById('filter-team').value);
-  renderLineupBuilderControls(teamPlayers); renderTeamPlaybook();
+  const filterEl = getTeamFilterEl();
+  const teamPlayers = appConfig.players.filter(p => p.team === (filterEl ? filterEl.value : ''));
+  renderLineupBuilderControls(teamPlayers);
+  renderTeamPlaybook();
 }
 
 function renderTeamPlaybook() {
-  const teamName = document.getElementById('filter-team').value;
+  const filterEl = getTeamFilterEl();
+  const teamName = filterEl ? filterEl.value : 'Team';
   const matchType = document.getElementById('filter-match-type').value;
   const dateStamp = getFormattedDate();
   const logs = getFilteredLogs();
 
   const getPlayerSummary = (playerName) => {
-    const pLogs = logs.filter(([time, player]) => player === playerName);
-    const sum = pLogs.reduce((a, [time, player, course, place]) => a + Number(place), 0);
+    const pLogs = logs.filter(r => r.player === playerName);
+    const sum = pLogs.reduce((a, r) => a + r.placement, 0);
     const trend = calculatePlayerTrend(pLogs);
     const courses = {};
-    pLogs.forEach(([time, player, course, place]) => {
-      if (!courses[course]) courses[course] = { c: 0, s: 0 };
-      courses[course].c++; courses[course].s += Number(place);
+    pLogs.forEach(r => {
+      if (!courses[r.course]) courses[r.course] = { c: 0, s: 0 };
+      courses[r.course].c++;
+      courses[r.course].s += r.placement;
     });
     const best = Object.entries(courses)
       .map(([k, v]) => ({ k, c: v.c, avg: v.s / v.c }))
-    .sort((a, b) => (a.c >= 3 ? 0 : 1) - (b.c >= 3 ? 0 : 1) || a.avg - b.avg).at(0);
+      .sort((a, b) => (a.c >= 3 ? 0 : 1) - (b.c >= 3 ? 0 : 1) || a.avg - b.avg).at(0);
     return {
       races: pLogs.length,
       avg: fmtAvg(sum, pLogs.length),
@@ -1373,44 +1589,32 @@ function renderTeamPlaybook() {
       best: best ? `${best.k} (${best.avg.toFixed(1)}${best.c < 3 ? '*' : ''})` : 'N/A'
     };
   };
+
   const getTopTracksForLineup = (rosterNames) => {
     if (!rosterNames || rosterNames.length === 0) return [];
-
-    // 1. Pre-calculate each selected player's overall baseline average as a fallback
     const playerBaselines = {};
     rosterNames.forEach(name => {
-      const pLogs = logs.filter(r => r.at(1) === name);
-      playerBaselines[name] = pLogs.length
-        ? pLogs.reduce((sum, r) => sum + Number(r.at(3)), 0) / pLogs.length
-        : 4.5;
+      const pLogs = logs.filter(r => r.player === name);
+      playerBaselines[name] = pLogs.length ? pLogs.reduce((sum, r) => sum + r.placement, 0) / pLogs.length : 4.5;
     });
 
-    // 2. Group all team logs by course
     const trackMap = {};
-    logs.forEach(([t, player, course, place, pts, team]) => {
-      const dateKey = t ? new Date(t).toISOString().slice(0, 10) : 'unknown';
-      const sessionKey = `${dateKey}_${String(team || 'Unassigned').trim()}`;
-      if (!trackMap[course]) {
-        trackMap[course] = { sessions: new Set(), totalLogs: 0, sum: 0, byPlayer: {} };
-      }
-      trackMap[course].sessions.add(sessionKey);
-      trackMap[course].totalLogs++;
-      trackMap[course].sum += Number(place);
+    logs.forEach(r => {
+      const sessionKey = `${r.date || 'unknown'}_${String(r.team || 'Unassigned').trim()}`;
+      if (!trackMap[r.course]) trackMap[r.course] = { sessions: new Set(), totalLogs: 0, sum: 0, byPlayer: {} };
+      trackMap[r.course].sessions.add(sessionKey);
+      trackMap[r.course].totalLogs++;
+      trackMap[r.course].sum += r.placement;
 
-      if (!trackMap[course].byPlayer[player]) {
-        trackMap[course].byPlayer[player] = { count: 0, sum: 0 };
-      }
-      trackMap[course].byPlayer[player].count++;
-      trackMap[course].byPlayer[player].sum += Number(place);
+      if (!trackMap[r.course].byPlayer[r.player]) trackMap[r.course].byPlayer[r.player] = { count: 0, sum: 0 };
+      trackMap[r.course].byPlayer[r.player].count++;
+      trackMap[r.course].byPlayer[r.player].sum += r.placement;
     });
 
-    // 3. Score each track specifically for the 4 active players in this game
     return Object.entries(trackMap).map(([course, d]) => {
       const teamSessions = d.sessions.size;
       const teamTrackAvg = d.sum / d.totalLogs;
-
-      let lineupSum = 0;
-      let activeRepsCount = 0;
+      let lineupSum = 0, activeRepsCount = 0;
 
       rosterNames.forEach(name => {
         const pTrack = d.byPlayer[name];
@@ -1418,28 +1622,23 @@ function renderTeamPlaybook() {
           lineupSum += (pTrack.sum / pTrack.count);
           activeRepsCount++;
         } else {
-          // Fallback to player's overall average + 0.5 buffer if they haven't raced this track
           lineupSum += (playerBaselines[name] + 0.5);
         }
       });
 
       const lineupExpectedAvg = lineupSum / rosterNames.length;
-      const coverageRatio = activeRepsCount / rosterNames.length; // 0.25 to 1.0
-
-      // Composite score (lower is better): 60% active 4-player fit, 25% team history, 15% familiarity bonus
+      const coverageRatio = activeRepsCount / rosterNames.length;
       const synergyScore = (lineupExpectedAvg * 0.60) + (teamTrackAvg * 0.25) - (coverageRatio * 0.75);
 
       return {
         course,
         count: teamSessions,
         racerCount: activeRepsCount,
-        totalLineup: rosterNames.length,
-        avgNum: lineupExpectedAvg,
         avgDisplay: `${lineupExpectedAvg.toFixed(2)}${teamSessions < 3 ? '*' : ''}`,
         synergyScore
       };
     })
-    .filter(t => t.racerCount > 0) // Must have been played by at least 1 racer in this lineup
+    .filter(t => t.racerCount > 0)
     .sort((a, b) => (a.count >= 2 ? 0 : 1) - (b.count >= 2 ? 0 : 1) || a.synergyScore - b.synergyScore)
     .slice(0, 4);
   };
@@ -1502,36 +1701,27 @@ async function downloadCardPNG() {
 
   try {
     if (typeof html2canvas === 'undefined') {
-      const hostA = ['cdn', 'jsdelivr', 'net'].join('.');
-      const hostB = ['unpkg', 'com'].join('.');
       try {
-        await loadScript(`https://${hostA}/npm/html2canvas@1.4.1/dist/html2canvas.min.js`);
+        await loadScript('https://jsdelivr.net');
       } catch {
-        await loadScript(`https://${hostB}/html2canvas@1.4.1/dist/html2canvas.min.js`);
+        await loadScript('https://unpkg.com');
       }
     }
-
     const target = document.getElementById('print-area');
-    const canvas = await html2canvas(target, {
-      backgroundColor: '#1e293b',
-      scale: 2,
-      useCORS: true,
-      logging: false
-    });
-
+    const canvas = await html2canvas(target, { backgroundColor: '#1e293b', scale: 2, useCORS: true, logging: false });
     const link = document.createElement('a');
     link.download = `${currentCardTitle}.png`;
     link.href = canvas.toDataURL('image/png');
     link.click();
   } catch (e) {
-    console.error('PNG Export Error:', e);
-    alert('Could not generate image. Check console or try Print -> Save as PDF.');
+    alert('Could not generate image. Try Print -> Save as PDF.');
   } finally {
     btn.textContent = 'Save PNG';
     btn.disabled = false;
   }
 }
 
+// --- RAW MATCH LOG EDITOR (SUPABASE) ---
 function openRawDataModal() {
   document.getElementById('raw-data-modal').classList.remove('hidden');
   renderRawDataTable();
@@ -1544,67 +1734,99 @@ function closeRawDataModal() {
 function renderRawDataTable() {
   const tbody = document.getElementById('raw-data-body');
   const query = (document.getElementById('raw-search').value || '').toLowerCase();
-  const rows = [...allLogs].reverse().filter(r => {
-    const dStr = r.at(0) ? new Date(r.at(0)).toISOString().slice(0, 10) : '';
-    return !query || `${dStr} ${r.at(1)} ${r.at(2)} ${r.at(5)} ${r.at(7)}`.toLowerCase().includes(query);
-  }).slice(0, 80);
+  const rows = [...allLogs].reverse().filter(r =>
+    !query || `${r.date} ${r.player} ${r.course} ${r.team} ${r.division}`.toLowerCase().includes(query)
+  ).slice(0, 80);
 
   tbody.innerHTML = '';
   rows.forEach(r => {
-    const dStr = r.at(0) ? new Date(r.at(0)).toISOString().slice(0, 10) : '';
-    const rowNum = r.at(8);
     const tr = document.createElement('tr');
     tr.className = 'hover:bg-slate-700/30';
     tr.innerHTML = `
-      <td class="p-2"><input type="date" value="${dStr}" id="raw-d-${rowNum}" class="bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-white"></td>
-      <td class="p-2"><input type="text" value="${r.at(1)}" id="raw-p-${rowNum}" class="bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-white w-28"></td>
-      <td class="p-2"><input list="course-list" value="${r.at(2)}" id="raw-c-${rowNum}" class="bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-white w-36"></td>
-      <td class="p-2"><input type="number" min="1" max="8" value="${r.at(3)}" id="raw-pl-${rowNum}" class="bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-white w-12"></td>
-      <td class="p-2"><input type="text" value="${r.at(6) || 'Official'}" id="raw-t-${rowNum}" class="bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-white w-20"></td>
-      <td class="p-2"><input type="text" value="${r.at(7) || getTeamDivision(r.at(5))}" id="raw-dv-${rowNum}" class="bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-white w-24"></td>
+      <td class="p-2"><input type="date" value="${r.date || ''}" id="raw-d-${r.id}" class="bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-white"></td>
+      <td class="p-2"><input type="text" value="${r.player}" id="raw-p-${r.id}" class="bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-white w-28"></td>
+      <td class="p-2"><input list="course-list" value="${r.course}" id="raw-c-${r.id}" class="bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-white w-36"></td>
+      <td class="p-2"><input type="number" min="1" max="8" value="${r.placement}" id="raw-pl-${r.id}" class="bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-white w-12"></td>
+      <td class="p-2"><input type="text" value="${r.matchType}" id="raw-t-${r.id}" class="bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-white w-20"></td>
+      <td class="p-2"><input type="text" value="${r.division}" id="raw-dv-${r.id}" class="bg-slate-900 border border-slate-700 rounded px-1.5 py-1 text-white w-24"></td>
       <td class="p-2 text-right space-x-1 whitespace-nowrap">
-        <button onclick="saveRawRow(${rowNum}, '${String(r.at(5) || '').replace(/'/g, "\\'")}')" class="px-2 py-1 bg-indigo-600 hover:bg-indigo-500 rounded text-white font-bold">Save</button>
-        <button onclick="deleteRawRow(${rowNum})" class="px-2 py-1 bg-rose-600/80 hover:bg-rose-500 rounded text-white font-bold">Del</button>
+        <button onclick="saveRawRow('${r.id}')" class="px-2 py-1 bg-indigo-600 hover:bg-indigo-500 rounded text-white font-bold">Save</button>
+        <button onclick="deleteRawRow('${r.id}')" class="px-2 py-1 bg-rose-600/80 hover:bg-rose-500 rounded text-white font-bold">Del</button>
       </td>`;
     tbody.appendChild(tr);
   });
 }
 
-async function saveRawRow(rowNum, teamName) {
+async function saveRawRow(raceId) {
   const status = document.getElementById('raw-edit-status');
-  status.textContent = 'Saving...'; status.classList.remove('hidden');
-  await fetch(API_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify({
-      action: 'editRaceRow', coachPin: verifiedCoachPin, rowNumber: rowNum,
-      date: document.getElementById(`raw-d-${rowNum}`).value,
-      player: document.getElementById(`raw-p-${rowNum}`).value.trim(),
-      course: document.getElementById(`raw-c-${rowNum}`).value.trim(),
-      place: document.getElementById(`raw-pl-${rowNum}`).value,
-      team: teamName,
-      matchType: document.getElementById(`raw-t-${rowNum}`).value.trim(),
-      division: document.getElementById(`raw-dv-${rowNum}`).value.trim()
-    })
-  });
+  const ptsMap = { 1: 10, 2: 8, 3: 6, 4: 5, 5: 4, 6: 3, 7: 2, 8: 1 };
+  const place = parseInt(document.getElementById(`raw-pl-${raceId}`).value || '1', 10);
+  const playerVal = document.getElementById(`raw-p-${raceId}`).value.trim();
+
+  if (playerVal.includes('@')) return alert('FERPA Privacy Guardrail: Do not enter email addresses.');
+  status.textContent = 'Saving...';
+  status.classList.remove('hidden');
+
+  await supabase.from('mk_races').update({
+    race_date: document.getElementById(`raw-d-${raceId}`).value,
+    player_name: playerVal,
+    course_name: document.getElementById(`raw-c-${raceId}`).value.trim(),
+    placement: place,
+    points: ptsMap[place] || 0,
+    match_type: document.getElementById(`raw-t-${raceId}`).value.trim(),
+    division: document.getElementById(`raw-dv-${raceId}`).value.trim()
+  }).eq('id', raceId);
+
   await loadStats();
   renderRawDataTable();
-  status.textContent = `Row #${rowNum} updated!`;
+  status.textContent = 'Row updated!';
 }
 
-async function deleteRawRow(rowNum) {
-  if (!confirm(`Delete row #${rowNum} permanently from the sheet?`)) return;
+async function deleteRawRow(raceId) {
+  if (!confirm('Delete this race entry permanently?')) return;
   const status = document.getElementById('raw-edit-status');
-  status.textContent = 'Deleting...'; status.classList.remove('hidden');
-  await fetch(API_URL, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify({ action: 'deleteRaceRow', coachPin: verifiedCoachPin, rowNumber: rowNum })
-  });
+  status.textContent = 'Deleting...';
+  status.classList.remove('hidden');
+
+  await supabase.from('mk_races').delete().eq('id', raceId);
   await loadStats();
   renderRawDataTable();
-  status.textContent = `Row #${rowNum} deleted.`;
+  status.textContent = 'Row deleted.';
 }
+
+// --- EXPOSE FUNCTIONS TO GLOBAL WINDOW FOR INLINE HTML HANDLERS ---
+Object.assign(window, {
+  switchTab,
+  unlockStudent,
+  exitStudentGate,
+  setMatchType,
+  autoSelectTeam,
+  autoSelectSquad: autoSelectTeam,
+  updateStudentDivisionBadge,
+  submitRace,
+  clearReceipts,
+  createMkProgram,
+  coachSignOut,
+  loadStats,
+  renderTables,
+  toggleAllCoursesTable,
+  addPlayer,
+  toggleBatchPlayer,
+  setBatchPlace,
+  submitBatchRace,
+  openPlayerCard,
+  openTeamCard,
+  openSquadCard: openTeamCard,
+  toggleGamePlayer,
+  closeModal,
+  downloadCardPNG,
+  openRawDataModal,
+  closeRawDataModal,
+  renderRawDataTable,
+  saveRawRow,
+  deleteRawRow
+});
+
 </script>
 </body>
 </html>
