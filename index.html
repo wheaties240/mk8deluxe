@@ -1131,7 +1131,7 @@ async function submitBatchRace() {
       course_name: course,
       placement: item.place,
       points: ptsMap[item.place] || 0,
-      season: getCurrentSeason(new Date(${customDate}T12:00:00))
+      season: getCurrentSeason(new Date(${customDate}T12:00:00))()
     }));
 
   if (!customDate || !course || rowsToInsert.length === 0) {
