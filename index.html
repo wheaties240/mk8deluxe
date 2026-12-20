@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Mario Kart eSports Tracker</title>
   <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
   <script src="https://cdnjs.cloudflare.com"></script>
   <style>
     @media print {
@@ -62,8 +63,11 @@
 
     <div id="student-form" class="hidden max-w-md mx-auto bg-slate-800 p-6 rounded-2xl border border-slate-700 shadow-xl">
       <div class="flex justify-between items-center mb-4">
-        <h2 class="text-xl font-bold">Log Race Result</h2>
-        <span class="text-xs bg-emerald-500/20 text-emerald-300 px-2.5 py-1 rounded-full border border-emerald-500/30">PlayVS 4v4</span>
+        <div>
+          <h2 class="text-xl font-bold">Log Race Result</h2>
+          <p id="student-program-badge" class="text-xs text-slate-400">PlayVS 4v4</p>
+        </div>
+        <button type="button" onclick="exitStudentGate()" class="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 rounded-lg text-xs font-bold text-slate-200 transition">Switch Team</button>
       </div>
 
       <label class="block text-sm font-medium text-slate-300 mb-1">Match Type</label>
@@ -73,11 +77,11 @@
       </div>
 
       <label class="block text-sm font-medium text-slate-300 mb-1">1. Select Your Name</label>
-      <select id="select-player" onchange="autoSelectSquad()" class="w-full px-4 py-3 rounded-xl bg-slate-900 border border-slate-600 text-white mb-4 focus:outline-none focus:border-indigo-500"></select>
+      <select id="select-player" onchange="autoSelectTeam()" class="w-full px-4 py-3 rounded-xl bg-slate-900 border border-slate-600 text-white mb-4 focus:outline-none focus:border-indigo-500"></select>
 
       <label class="block text-sm font-medium text-slate-300 mb-1">2. Team</label>
-      <input list="squad-list" id="input-student-squad" oninput="updateStudentDivisionBadge()" placeholder="Auto-fills or pick team..." class="w-full px-4 py-3 rounded-xl bg-slate-900 border border-slate-600 text-white mb-1 focus:outline-none focus:border-indigo-500">
-      <datalist id="squad-list"></datalist>
+      <input list="team-list" id="input-student-team" oninput="updateStudentDivisionBadge()" placeholder="Auto-fills or pick team..." class="w-full px-4 py-3 rounded-xl bg-slate-900 border border-slate-600 text-white mb-1 focus:outline-none focus:border-indigo-500">
+      <datalist id="team-list"></datalist>
       <p id="student-division-indicator" class="text-xs text-slate-400 mb-4">Division: Auto-detected from team</p>
 
 
@@ -106,21 +110,45 @@
 
   <!-- COACH VIEW -->
   <section id="view-coach" class="hidden">
-    <div id="coach-gate" class="max-w-md mx-auto bg-slate-800 p-6 rounded-2xl border border-slate-700 shadow-xl">
-      <h2 class="text-xl font-bold mb-2">Coach Dashboard Login</h2>
-      <p class="text-slate-400 text-sm mb-4">Enter your Coach PIN to view team stats and manage roster.</p>
-      <input type="password" inputmode="numeric" pattern="[0-9]*" id="input-coach-pin" placeholder="Enter PIN" class="w-full px-4 py-3 rounded-xl bg-slate-900 border border-slate-600 text-white focus:outline-none focus:border-indigo-500 mb-4">
-      <button onclick="unlockCoach()" class="w-full py-3 bg-indigo-600 hover:bg-indigo-500 rounded-xl font-bold text-white transition">View Analytics</button>
-      <p id="pin-error" class="text-rose-400 text-sm mt-2 hidden">Invalid PIN.</p>
+    <div id="coach-gate" class="max-w-md mx-auto bg-slate-800 p-6 rounded-2xl border border-slate-700 shadow-xl space-y-4">
+      <div>
+        <h2 class="text-xl font-bold mb-1">Coach & School Staff Login</h2>
+        <p class="text-slate-400 text-sm">Sign in with your school Google account to manage teams, rosters, and match playbooks.</p>
+      </div>
+      <div id="g-signin-btn"></div>
+      <p id="coach-auth-error" class="text-rose-400 text-sm hidden"></p>
+    </div>
+
+    <!-- First-Time Program Setup (Shown only if coach has no program yet) -->
+    <div id="coach-onboarding" class="hidden max-w-md mx-auto bg-slate-800 p-6 rounded-2xl border border-slate-700 shadow-xl space-y-4">
+      <h2 class="text-xl font-bold">Create Your MK8 Program</h2>
+      <p class="text-slate-400 text-sm">Set your program name and a 6-character Team Access Code for student race logging.</p>
+      <div>
+        <label class="block text-xs font-bold uppercase text-slate-400 mb-1">Program / School Name</label>
+        <input type="text" id="setup-program-name" placeholder="e.g., Milliken Middle School eSports" class="w-full px-4 py-2.5 rounded-xl bg-slate-900 border border-slate-600 text-white text-sm">
+      </div>
+      <div>
+        <label class="block text-xs font-bold uppercase text-slate-400 mb-1">Team Access Code (For Students)</label>
+        <input type="text" id="setup-join-code" placeholder="e.g., MK2027" maxlength="12" class="w-full px-4 py-2.5 rounded-xl bg-slate-900 border border-slate-600 text-white text-sm uppercase">
+      </div>
+      <button onclick="createMkProgram()" class="w-full py-3 bg-indigo-600 hover:bg-indigo-500 rounded-xl font-bold text-white transition">Launch Coach Dashboard</button>
     </div>
 
     <div id="coach-dashboard" class="hidden space-y-6">
+      <div class="bg-slate-800 px-4 py-3 rounded-2xl border border-slate-700 flex flex-wrap justify-between items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <span id="dash-program-name" class="font-bold text-white text-sm">Program</span>
+          <span id="dash-role-badge" class="text-[11px] px-2 py-0.5 rounded bg-indigo-500/20 text-indigo-300 font-bold">Coach</span>
+          <span class="text-xs text-slate-400">Student Code: <strong id="dash-join-code" class="text-emerald-400 tracking-wider select-all">------</strong></span>
+        </div>
+        <button onclick="coachSignOut()" class="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 rounded-lg text-xs font-bold text-slate-200">Sign Out</button>
+      </div>
       <!-- Top Controls & Filters -->
       <div class="bg-slate-800 p-4 rounded-2xl border border-slate-700 space-y-3">
         <div class="flex flex-wrap gap-2 justify-between items-center">
           <div class="flex flex-wrap gap-2 items-center">
             <input type="text" id="new-player-name" placeholder="New racer name..." class="px-3 py-2 rounded-lg bg-slate-900 border border-slate-600 text-sm text-white">
-            <input list="squad-list" id="new-player-squad" placeholder="Squad..." class="px-3 py-2 rounded-lg bg-slate-900 border border-slate-600 text-sm text-white w-44">
+            <input list="team-list" id="new-player-team," placeholder="Team..." class="px-3 py-2 rounded-lg bg-slate-900 border border-slate-600 text-sm text-white w-44">
             <select id="new-player-role" class="px-3 py-2 rounded-lg bg-slate-900 border border-slate-600 text-sm text-white">
               <option value="Starter">Starter</option>
               <option value="Bench">Bench</option>
@@ -132,8 +160,8 @@
 
         <div class="pt-3 border-t border-slate-700 flex flex-wrap gap-3 justify-between items-center">
           <div class="flex flex-wrap gap-2 items-center">
-            <select id="filter-squad" onchange="renderTables()" class="px-3 py-2 rounded-lg bg-slate-900 border border-slate-600 text-sm text-white font-medium">
-              <option value="ALL">All Squads (Whole Program)</option>
+            <select id="filter-team," onchange="renderTables()" class="px-3 py-2 rounded-lg bg-slate-900 border border-slate-600 text-sm text-white font-medium">
+              <option value="ALL">All Teams (Whole Program)</option>
             </select>
             <select id="filter-division" onchange="renderTables()" class="px-3 py-2 rounded-lg bg-slate-900 border border-slate-600 text-sm text-white font-medium">
               <option value="ALL">All Divisions</option>
@@ -146,7 +174,7 @@
               <option value="ALL">All Races Combined</option>
             </select>
           </div>
-          <button id="btn-squad-card" onclick="openSquadCard()" class="hidden px-4 py-2 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-sm font-bold text-white shadow">Match Playbook</button>
+          <button id="btn-Team-card" onclick="openTeamCard()" class="hidden px-4 py-2 bg-emerald-600 hover:bg-emerald-500 rounded-lg text-sm font-bold text-white shadow">Match Playbook</button>
         </div>
       </div>
 
@@ -204,7 +232,7 @@
         <div class="flex flex-wrap justify-between items-center gap-2">
           <div>
             <h3 class="font-bold text-lg text-white">Course Selection & Practice Guide</h3>
-            <p class="text-xs text-slate-400">Your strongest proven tracks and unplayed courses matching your squad's driving style</p>
+            <p class="text-xs text-slate-400">Your strongest proven tracks and unplayed courses matching your team's driving style</p>
           </div>
           <button type="button" onclick="toggleAllCoursesTable()" id="btn-toggle-courses" class="px-3 py-1.5 bg-slate-700 hover:bg-slate-600 rounded-lg text-xs font-semibold text-slate-200 transition">
             Show Full Track Table
@@ -213,7 +241,7 @@
 
         <div id="course-cards-summary" class="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div class="bg-slate-900/70 p-4 rounded-xl border border-emerald-500/30 space-y-2.5">
-          <div id="top-tracks-header" class="text-xs font-bold uppercase tracking-wider text-emerald-400">Your Squad's Top 4 Tracks</div>
+          <div id="top-tracks-header" class="text-xs font-bold uppercase tracking-wider text-emerald-400">Your Team's Top 4 Tracks</div>
             <div id="top-4-tracks-list" class="space-y-2 text-xs"></div>
           </div>
 
@@ -254,7 +282,7 @@
             <option value="Practice">Practice</option>
           </select>
           <select id="batch-division-override" class="px-3 py-2 rounded-lg bg-slate-900 border border-slate-600 text-sm text-white">
-            <option value="AUTO">Division: By Squad</option>
+            <option value="AUTO">Division: By Team</option>
             <option value="Competitive">Override: Competitive</option>
             <option value="Recreational">Override: Recreational</option>
           </select>
@@ -300,7 +328,7 @@
   </section>
 </main>
 
-<!-- Player & Squad Report Modal -->
+<!-- Player & Team Report Modal -->
 <div id="card-modal" class="hidden fixed inset-0 bg-black/80 z-50 overflow-y-auto p-4 flex items-start justify-center">
   <div class="bg-slate-800 border border-slate-600 rounded-2xl max-w-3xl w-full my-6 shadow-2xl overflow-hidden">
     <div class="bg-slate-900 px-5 py-3 border-b border-slate-700 flex flex-wrap gap-2 justify-between items-center no-print">
@@ -433,7 +461,7 @@ window.onload = async () => {
     const res = await fetch(`${API_URL}?action=init`);
     appConfig = await res.json();
     if (!appConfig.teamDivisions) appConfig.teamDivisions = {};
-    populatePlayersAndSquads();
+    populatePlayersAndTeams();
     document.getElementById('loading').classList.add('hidden');
     document.getElementById('view-student').classList.remove('hidden');
 
@@ -468,10 +496,10 @@ function populateCourses() {
   });
 }
 
-function populatePlayersAndSquads() {
+function populatePlayersAndTeams() {
   const sel = document.getElementById('select-player');
   sel.innerHTML = '<option value="">-- Choose Racer --</option>';
-  const squads = new Set(["Nighthawk Shellshockers", "Squid Squad"]);
+  const teams = new Set(Array.isArray(appConfig.teams) ? appConfig.teams : []);
   const players = Array.isArray(appConfig.players) ? appConfig.players : [];
 
   players.sort((a, b) => String(a.name).localeCompare(String(b.name))).forEach(p => {
@@ -480,31 +508,31 @@ function populatePlayersAndSquads() {
     opt.textContent = p.name;
     opt.dataset.team = p.team || 'Unassigned';
     sel.appendChild(opt);
-    if (p.team) squads.add(p.team);
+    if (p.team) teams.add(p.team);
   });
 
-  updateSquadDropdowns(squads);
-  renderSquadDivisionSettings(squads);
+  updateTeamDropdowns(teams);
+  renderTeamDivisionSettings(teams);
   renderRosterManager();
   buildBatchPlayerList();
 }
 
 function updateStudentDivisionBadge() {
-  const squad = document.getElementById('input-student-squad').value.trim();
+  const team = document.getElementById('input-student-team').value.trim();
   const indicator = document.getElementById('student-division-indicator');
-  if (!squad) {
-    indicator.textContent = 'Division: Auto-detected from squad';
+  if (!team) {
+    indicator.textContent = 'Division: Auto-detected from team';
     return;
   }
-  const div = getTeamDivision(squad);
+  const div = getTeamDivision(team);
   indicator.innerHTML = `Auto-Tagged Division: <span class="font-bold ${div === 'Competitive' ? 'text-indigo-400' : 'text-amber-400'}">${div}</span>`;
 }
 
-function autoSelectSquad() {
+function autoSelectTeam() {
   const sel = document.getElementById('select-player');
   const selectedOpt = sel.options[sel.selectedIndex];
   if (selectedOpt && selectedOpt.dataset.team) {
-    document.getElementById('input-student-squad').value = selectedOpt.dataset.team;
+    document.getElementById('input-student-team').value = selectedOpt.dataset.team;
     updateStudentDivisionBadge();
   }
 }
@@ -549,7 +577,7 @@ function showStudentForm() {
 }
 async function submitRace() {
   const player = document.getElementById('select-player').value;
-  const team = document.getElementById('input-student-squad').value.trim() || 'Unassigned';
+  const team = document.getElementById('input-student-team').value.trim() || 'Unassigned';
   const course = document.getElementById('input-course').value.trim();
   const division = getTeamDivision(team);
   const status = document.getElementById('submit-status');
@@ -756,15 +784,15 @@ function unlockCoach() {
   }
 }
 
-function updateSquadDropdowns(squadSet) {
-  const dl = document.getElementById('squad-list');
-  const filter = document.getElementById('filter-squad');
+function updateTeamDropdowns(teamSet) {
+  const dl = document.getElementById('team-list');
+  const filter = document.getElementById('filter-team');
   const currentFilter = filter.value;
 
   dl.innerHTML = '';
-  filter.innerHTML = '<option value="ALL">All Squads (Whole Program)</option>';
+  filter.innerHTML = '<option value="ALL">All Teams (Whole Program)</option>';
 
-  Array.from(squadSet).sort().forEach(s => {
+  Array.from(teamSet).sort().forEach(s => {
     const opt1 = document.createElement('option');
     opt1.value = s;
     dl.appendChild(opt1);
@@ -777,17 +805,17 @@ function updateSquadDropdowns(squadSet) {
   filter.value = currentFilter || 'ALL';
 }
 
-function renderSquadDivisionSettings(squadSet) {
-  const container = document.getElementById('squad-division-settings');
+function renderTeamDivisionSettings(teamSet) {
+  const container = document.getElementById('team-division-settings');
   if (!container) return;
   container.innerHTML = '';
   const label = document.createElement('span');
   label.className = 'text-xs font-bold uppercase tracking-wider text-slate-400';
-  label.textContent = 'Squad League Tiers:';
+  label.textContent = 'Team League Tiers:';
   container.appendChild(label);
 
-  const squads = Array.from(squadSet).filter(s => s && s !== 'Unassigned').sort();
-  squads.forEach(sq => {
+  const teams = Array.from(teamSet).filter(s => s && s !== 'Unassigned').sort();
+  teams.forEach(sq => {
     const currentDiv = getTeamDivision(sq);
     const wrap = document.createElement('div');
     wrap.className = 'flex items-center gap-1.5 bg-slate-800 px-2.5 py-1.5 rounded-lg border border-slate-700 text-xs';
@@ -813,8 +841,8 @@ function renderSquadDivisionSettings(squadSet) {
   });
 }
 
-async function setTeamDivision(squadName, division) {
-  appConfig.teamDivisions[squadName] = division;
+async function setTeamDivision(teamName, division) {
+  appConfig.teamDivisions[teamName] = division;
   buildBatchPlayerList();
   updateStudentDivisionBadge();
   await fetch(API_URL, {
@@ -825,10 +853,10 @@ async function setTeamDivision(squadName, division) {
 }
 async function addPlayer() {
   const nameInput = document.getElementById('new-player-name');
-  const squadInput = document.getElementById('new-player-squad');
+  const teamInput = document.getElementById('new-player-team');
   const roleInput = document.getElementById('new-player-role');
   const name = nameInput.value.trim();
-  const team = squadInput.value.trim() || 'Unassigned';
+  const team = teamInput.value.trim() || 'Unassigned';
   const role = roleInput.value;
   if (!name) return;
 
@@ -840,7 +868,7 @@ async function addPlayer() {
     body: JSON.stringify({ action: 'addPlayer', coachPin: verifiedCoachPin, name, team, role })
   });
   appConfig.players.push({ name, team, role });
-  populatePlayersAndSquads();
+  populatePlayersAndTeams();
   nameInput.value = ''; btn.disabled = false; btn.textContent = "+ Add Racer";
 }
 
@@ -859,7 +887,7 @@ function renderRosterManager() {
       <td class="p-3 font-medium text-white">${p.name}</td>
       <td class="p-3"><span class="text-xs px-2 py-0.5 rounded bg-slate-700 text-slate-200 mr-1">${p.team}</span><span class="text-xs px-2 py-0.5 rounded ${roleBadge}">${p.role}</span></td>
       <td class="p-3 flex flex-wrap gap-2 items-center">
-        <input list="squad-list" id="move-squad-${idx}" value="${p.team}" class="px-2.5 py-1 rounded bg-slate-900 border border-slate-600 text-xs text-white w-36">
+        <input list="team-list" id="move-team-${idx}" value="${p.team}" class="px-2.5 py-1 rounded bg-slate-900 border border-slate-600 text-xs text-white w-36">
       </td>`;
     const actionCell = tr.lastElementChild;
     const roleSel = document.createElement('select');
@@ -882,7 +910,7 @@ function renderRosterManager() {
 }
 
 async function updatePlayer(name, idx) {
-  const team = document.getElementById(`move-squad-${idx}`).value.trim() || 'Unassigned';
+  const team = document.getElementById(`move-team-${idx}`).value.trim() || 'Unassigned';
   const role = document.getElementById(`move-role-${idx}`).value;
   await fetch(API_URL, {
     method: 'POST',
@@ -891,7 +919,7 @@ async function updatePlayer(name, idx) {
   });
   const playerObj = appConfig.players.find(p => p.name === name);
   if (playerObj) { playerObj.team = team; playerObj.role = role; }
-  populatePlayersAndSquads(); renderTables();
+  populatePlayersAndTeams(); renderTables();
 }
 
 function getChronologicalLogs(logsArray) {
@@ -927,21 +955,21 @@ async function loadStats() {
   const res = await fetch(`${API_URL}?action=stats`);
   const data = await res.json();
   allLogs = getChronologicalLogs(data.logs || []);
-  const allSquads = new Set(["Nighthawk Shellshockers", "Squid Squad", ...appConfig.players.map(p => p.team)]);
-  allLogs.forEach(r => { if (r.at(5)) allSquads.add(String(r.at(5)).trim()); });
-  updateSquadDropdowns(allSquads);
-  renderSquadDivisionSettings(allSquads);
+  const allTeams = new Set([...(appConfig.teams || []), ...appConfig.players.map(p => p.team)]);
+  allLogs.forEach(r => { if (r.at(5)) allTeams.add(String(r.at(5)).trim()); });
+  updateTeamDropdowns(allTeams);
+  renderTeamDivisionSettings(allTeams);
   renderTables();
 }
 
 function getFilteredLogs() {
-  const selectedSquad = document.getElementById('filter-squad').value;
+  const selectedTeam = document.getElementById('filter-team').value;
   const selectedType = document.getElementById('filter-match-type').value;
   const selectedDiv = document.getElementById('filter-division').value;
 
-  const squadRosterNames = selectedSquad === 'ALL'
+  const teamRosterNames = selectedTeam === 'ALL'
     ? null
-    : new Set(appConfig.players.filter(p => String(p.team || '').trim() === selectedSquad).map(p => p.name));
+    : new Set(appConfig.players.filter(p => String(p.team || '').trim() === selectedTeam).map(p => p.name));
 
   return allLogs.filter(r => {
     const player = String(r.at(1) || '').trim();
@@ -949,11 +977,11 @@ function getFilteredLogs() {
     const rowType = String(r.at(6) || 'Official').trim();
     const rowDiv = String(r.at(7) || getTeamDivision(rowTeam)).trim();
 
-    const matchesSquad = selectedSquad === 'ALL' || rowTeam === selectedSquad || (squadRosterNames && squadRosterNames.has(player));
+    const matchesTeam = selectedTeam === 'ALL' || rowTeam === selectedTeam || (teamRosterNames && teamRosterNames.has(player));
     const matchesType = selectedType === 'ALL' || rowType === selectedType;
     const matchesDiv = selectedDiv === 'ALL' || rowDiv === selectedDiv;
 
-    return matchesSquad && matchesType && matchesDiv;
+    return matchesTeam && matchesType && matchesDiv;
   });
 }
 
@@ -964,18 +992,18 @@ function fmtAvg(sum, count) {
 }
 
 function renderTables() {
-  const selectedSquad = document.getElementById('filter-squad').value;
+  const selectedTeam = document.getElementById('filter-team').value;
   const filteredLogs = getFilteredLogs();
-  const squadBtn = document.getElementById('btn-squad-card');
+  const teamBtn = document.getElementById('btn-team-card');
   const sbPanel = document.getElementById('starter-bench-panel');
 
  sbPanel.classList.remove('hidden');
-  updateStarterBenchPanel(selectedSquad, filteredLogs);
+  updateStarterBenchPanel(selectedTeam, filteredLogs);
 
-  if (selectedSquad !== 'ALL') {
-    squadBtn.classList.remove('hidden');
+  if (selectedTeam !== 'ALL') {
+    teamBtn.classList.remove('hidden');
   } else {
-    squadBtn.classList.add('hidden');
+    teamBtn.classList.add('hidden');
   }
 
   const playerStats = {}, courseStats = {}, styleStats = {};
@@ -1046,8 +1074,8 @@ function toggleAllCoursesTable() {
 }
 
 function renderCourseAndPracticeTables(courseStats, styleStats) {
-  const selectedSquad = document.getElementById('filter-squad').value;
-  const scopeLabel = selectedSquad === 'ALL' ? 'Whole Program' : selectedSquad;
+  const selectedTeam = document.getElementById('filter-team').value;
+  const scopeLabel = selectedTeam === 'ALL' ? 'Whole Program' : selectedteam;
 
   const topHeader = document.getElementById('top-tracks-header');
   if (topHeader) topHeader.textContent = `${scopeLabel}: Top 4 Tracks`;
@@ -1110,13 +1138,13 @@ function renderCourseAndPracticeTables(courseStats, styleStats) {
 
     pracHeader.textContent = `${scopeLabel} Practice Lab: 4 ${targetStyleName} Picks`;
 
-    // Score unplayed tracks dynamically using squad-specific deterministic seed + style match
-    const squadSeed = scopeLabel.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+    // Score unplayed tracks dynamically using team-specific deterministic seed + style match
+    const teamSeed = scopeLabel.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
     const unplayedMatching = COURSES
       .filter(c => TRACK_STYLES[c] === targetStyleName && (!courseStats[c] || courseStats[c].count === 0))
       .map((track, idx) => ({
         track,
-        rankKey: ((idx * 31 + squadSeed) % 97)
+        rankKey: ((idx * 31 + teamSeed) % 97)
       }))
       .sort((a, b) => a.rankKey - b.rankKey)
       .slice(0, 4)
@@ -1151,12 +1179,12 @@ function renderCourseAndPracticeTables(courseStats, styleStats) {
     </tr>`).join('') || '<tr><td colspan="5" class="p-4 text-center text-slate-400">No course data yet.</td></tr>';
 }
   
-function updateStarterBenchPanel(squadName, logs) {
+function updateStarterBenchPanel(teamName, logs) {
   const starters = appConfig.players
-    .filter(p => (squadName === 'ALL' || p.team === squadName) && p.role === 'Starter')
+    .filter(p => (teamName === 'ALL' || p.team === teamName) && p.role === 'Starter')
     .map(p => p.name);
   const bench = appConfig.players
-    .filter(p => (squadName === 'ALL' || p.team === squadName) && p.role === 'Bench')
+    .filter(p => (teamName === 'ALL' || p.team === teamName) && p.role === 'Bench')
     .map(p => p.name);
 
   let sSum = 0, sCount = 0, bSum = 0, bCount = 0;
@@ -1248,16 +1276,16 @@ function openPlayerCard(playerName) {
   document.getElementById('card-modal').classList.remove('hidden');
 }
   
-function openSquadCard() {
-  const squadName = document.getElementById('filter-squad').value;
-  if (!squadName || squadName === 'ALL') return;
+function openTeamCard() {
+  const teamName = document.getElementById('filter-team').value;
+  if (!teamName || teamName === 'ALL') return;
 
-  const squadPlayers = appConfig.players.filter(p => String(p.team || '').trim() === squadName);
-  const starters = squadPlayers.filter(p => p.role === 'Starter').map(p => p.name);
-  const bench = squadPlayers.filter(p => p.role === 'Bench').map(p => p.name);
+  const teamPlayers = appConfig.players.filter(p => String(p.team || '').trim() === teamName);
+  const starters = teamPlayers.filter(p => p.role === 'Starter').map(p => p.name);
+  const bench = teamPlayers.filter(p => p.role === 'Bench').map(p => p.name);
 
   gameLineups.g1 = starters.slice(0, 4);
-  if (gameLineups.g1.length === 0) gameLineups.g1 = squadPlayers.slice(0, 4).map(p => p.name);
+  if (gameLineups.g1.length === 0) gameLineups.g1 = teamPlayers.slice(0, 4).map(p => p.name);
   const g2Default = [...bench];
   for (const s of starters) {
     if (g2Default.length < 4 && !g2Default.includes(s)) g2Default.push(s);
@@ -1265,16 +1293,16 @@ function openSquadCard() {
   gameLineups.g2 = g2Default.slice(0, 4);
   gameLineups.g3 = [...gameLineups.g1];
 
-  renderInFormSuggestions(squadPlayers);
-  renderLineupBuilderControls(squadPlayers);
-  renderSquadPlaybook();
+  renderInFormSuggestions(teamPlayers);
+  renderLineupBuilderControls(teamPlayers);
+  renderTeamPlaybook();
   document.getElementById('card-modal').classList.remove('hidden');
 }
 
-function renderInFormSuggestions(squadPlayers) {
+function renderInFormSuggestions(teamPlayers) {
   const box = document.getElementById('in-form-suggestions');
   const logs = getFilteredLogs();
-  const scored = squadPlayers.map(p => {
+  const scored = teamPlayers.map(p => {
     const pLogs = logs.filter(r => r.at(1) === p.name);
     const recent = pLogs.slice(-12);
     const recentAvg = recent.length ? recent.reduce((a, r) => a + Number(r.at(3)), 0) / recent.length : 99;
@@ -1283,14 +1311,14 @@ function renderInFormSuggestions(squadPlayers) {
   }).filter(x => x.count > 0).sort((a, b) => a.recentAvg - b.recentAvg);
 
   if (scored.length === 0) {
-    box.innerHTML = '<span class="text-slate-400">Log races for this squad to unlock In-Form lineup suggestions.</span>';
+    box.innerHTML = '<span class="text-slate-400">Log races for this team to unlock In-Form lineup suggestions.</span>';
     return;
   }
   const top4 = scored.slice(0, 4).map(s => `<span class="inline-flex items-center bg-slate-900 px-2 py-1 rounded border border-slate-700 text-white font-semibold">${s.name} <span class="text-emerald-400 ml-1">(${s.recentAvg.toFixed(1)})</span>${s.badgeHTML}</span>`).join(' ');
   box.innerHTML = `<div class="flex flex-wrap items-center gap-2"><span class="font-bold uppercase tracking-wider text-emerald-400">In-Form Top 4 (Last 12):</span> ${top4}</div>`;
 }
 
-function renderLineupBuilderControls(squadPlayers) {
+function renderLineupBuilderControls(teamPlayers) {
   document.getElementById('lineup-builder-controls').classList.remove('hidden');
   const games = [
     { key: 'g1', label: 'Game 1', color: 'text-indigo-400' },
@@ -1300,7 +1328,7 @@ function renderLineupBuilderControls(squadPlayers) {
   document.getElementById('lineup-builder-grid').innerHTML = games.map(g => `
     <div class="bg-slate-800 p-3 rounded-xl border border-slate-700">
       <div class="font-bold ${g.color} mb-2">${g.label} (${gameLineups[g.key].length}/4)</div>
-      <div class="space-y-1.5 max-h-36 overflow-y-auto pr-1">${squadPlayers.map(p => `
+      <div class="space-y-1.5 max-h-36 overflow-y-auto pr-1">${teamPlayers.map(p => `
         <label class="flex items-center justify-between gap-2 cursor-pointer hover:bg-slate-700/40 px-1.5 py-1 rounded">
           <span class="text-slate-200 truncate">${p.name}</span>
           <input type="checkbox" ${gameLineups[g.key].includes(p.name) ? 'checked' : ''} onchange="toggleGamePlayer('${g.key}', '${p.name.replace(/'/g, "\\'")}', this)" class="accent-indigo-500">
@@ -1316,12 +1344,12 @@ function toggleGamePlayer(gameKey, playerName, checkbox) {
   } else {
     gameLineups[gameKey] = list.filter(n => n !== playerName);
   }
-  const squadPlayers = appConfig.players.filter(p => p.team === document.getElementById('filter-squad').value);
-  renderLineupBuilderControls(squadPlayers); renderSquadPlaybook();
+  const teamPlayers = appConfig.players.filter(p => p.team === document.getElementById('filter-team').value);
+  renderLineupBuilderControls(teamPlayers); renderTeamPlaybook();
 }
 
-function renderSquadPlaybook() {
-  const squadName = document.getElementById('filter-squad').value;
+function renderTeamPlaybook() {
+  const teamName = document.getElementById('filter-team').value;
   const matchType = document.getElementById('filter-match-type').value;
   const dateStamp = getFormattedDate();
   const logs = getFilteredLogs();
@@ -1357,7 +1385,7 @@ function renderSquadPlaybook() {
         : 4.5;
     });
 
-    // 2. Group all squad logs by course
+    // 2. Group all team logs by course
     const trackMap = {};
     logs.forEach(([t, player, course, place, pts, team]) => {
       const dateKey = t ? new Date(t).toISOString().slice(0, 10) : 'unknown';
@@ -1379,7 +1407,7 @@ function renderSquadPlaybook() {
     // 3. Score each track specifically for the 4 active players in this game
     return Object.entries(trackMap).map(([course, d]) => {
       const teamSessions = d.sessions.size;
-      const squadTrackAvg = d.sum / d.totalLogs;
+      const teamTrackAvg = d.sum / d.totalLogs;
 
       let lineupSum = 0;
       let activeRepsCount = 0;
@@ -1398,8 +1426,8 @@ function renderSquadPlaybook() {
       const lineupExpectedAvg = lineupSum / rosterNames.length;
       const coverageRatio = activeRepsCount / rosterNames.length; // 0.25 to 1.0
 
-      // Composite score (lower is better): 60% active 4-player fit, 25% squad history, 15% familiarity bonus
-      const synergyScore = (lineupExpectedAvg * 0.60) + (squadTrackAvg * 0.25) - (coverageRatio * 0.75);
+      // Composite score (lower is better): 60% active 4-player fit, 25% team history, 15% familiarity bonus
+      const synergyScore = (lineupExpectedAvg * 0.60) + (teamTrackAvg * 0.25) - (coverageRatio * 0.75);
 
       return {
         course,
@@ -1440,12 +1468,12 @@ function renderSquadPlaybook() {
       </div>`;
   };
 
-  currentCardTitle = `${squadName.replace(/\s+/g, '_')}_Playbook_${dateStamp.replace(/[\s,]+/g, '_')}`;
+  currentCardTitle = `${teamName.replace(/\s+/g, '_')}_Playbook_${dateStamp.replace(/[\s,]+/g, '_')}`;
   document.getElementById('print-area').innerHTML = `
     <div class="border-b border-slate-700 pb-3 flex justify-between items-start print-light">
       <div>
         <div class="flex flex-wrap items-center gap-2"><span class="text-xs font-bold uppercase tracking-widest text-emerald-400">Match Lineup & Track Guide (${matchType})</span><span class="text-[11px] px-2 py-0.5 rounded bg-slate-700 text-slate-300 print-light">${dateStamp}</span></div>
-        <h2 class="text-3xl font-extrabold text-white print-text-dark mt-1">${squadName}</h2>
+        <h2 class="text-3xl font-extrabold text-white print-text-dark mt-1">${teamName}</h2>
       </div>
       <div class="text-right text-xs text-slate-400 print-text-muted"><div>4v4 Format</div><div>6 Races per Game</div></div>
     </div>
