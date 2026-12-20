@@ -1032,8 +1032,12 @@ function renderRosterManager() {
   tbody.innerHTML = '';
   if (!appConfig.players.length) {
     tbody.innerHTML = '<tr><td colspan="3" class="p-4 text-center text-slate-400">No active racers added yet.</td></tr>';
+    renderArchivedManager();
     return;
   }
+  // ... rest of your active roster loop ...
+  renderArchivedManager();
+}
   const datalistId = document.getElementById('team-list') ? 'team-list' : 'squad-list';
   appConfig.players.forEach((p, idx) => {
     const tr = document.createElement('tr');
